@@ -24,6 +24,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.webkit.MimeTypeMap;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
@@ -49,15 +50,18 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.garnajee.dashcamconnector.DashcamClient.CameraException;
+import io.github.garnajee.dashcamconnector.DashcamClient.CameraSetting;
 import io.github.garnajee.dashcamconnector.DashcamClient.Channel;
 import io.github.garnajee.dashcamconnector.DashcamClient.Kind;
 import io.github.garnajee.dashcamconnector.DashcamClient.Profile;
 import io.github.garnajee.dashcamconnector.DashcamClient.Recording;
+import io.github.garnajee.dashcamconnector.DashcamClient.WifiPasswordResult;
 
 public final class MainActivity extends Activity {
     private static final int NAVY = 0xff101c31;
@@ -78,6 +82,8 @@ public final class MainActivity extends Activity {
     private Profile profile;
     private Channel channel;
     private Kind kind;
+    private Channel proChannel;
+    private Kind proKind;
     private String host;
     private String language;
     private int timeout;
@@ -85,13 +91,14 @@ public final class MainActivity extends Activity {
     private Runnable permissionAction;
     private AtomicBoolean cancellation;
     private boolean busy;
-    private boolean scanning;
+    private boolean allowCancellation;
     private TextView profileLabel;
     private TextView wifiLabel;
     private TextView listStatus;
     private Button configure;
     private Button wifiMenu;
     private Button live;
+    private Button capture;
     private Button refresh;
     private Button filters;
     private Button cancel;
@@ -136,6 +143,10 @@ public final class MainActivity extends Activity {
         channel = settings.getBoolean("rear", false) ? Channel.REAR : Channel.FRONT;
         int savedKind = settings.getInt("kind", 0);
         kind = Kind.values()[Math.max(0, Math.min(savedKind, Kind.values().length - 1))];
+        int savedProChannel = settings.getInt("pro_channel", -1);
+        proChannel = savedProChannel < 0 || savedProChannel >= Channel.values().length ? null : Channel.values()[savedProChannel];
+        int savedProKind = settings.getInt("pro_kind", -1);
+        proKind = savedProKind < 0 || savedProKind >= Kind.values().length ? null : Kind.values()[savedProKind];
         host = settings.getString("host", "");
         language = settings.getString("language", Strings.SYSTEM);
         timeout = settings.getInt("timeout", 10);
@@ -173,7 +184,7 @@ public final class MainActivity extends Activity {
         profileLabel = label("", 13, ON_NAVY, false);
         heading.addView(profileLabel);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        configure = button("settings", 0xff243652, Color.WHITE, this::showSettings);
+        configure = button("settings", 0xff243652, Color.WHITE, this::showSettingsMenu);
         header.addView(configure);
         page.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
@@ -190,6 +201,10 @@ public final class MainActivity extends Activity {
         LinearLayout actions = row();
         live = button("open_live", BLUE, Color.WHITE, this::openLive);
         actions.addView(live, new LinearLayout.LayoutParams(0, -2, 1));
+        capture = button("capture", 0xffdce9fc, BLUE, this::capturePhoto);
+        LinearLayout.LayoutParams captureParams = new LinearLayout.LayoutParams(0, -2, 1);
+        captureParams.leftMargin = dp(8);
+        actions.addView(capture, captureParams);
         refresh = button("refresh", 0xffdce9fc, BLUE, this::loadCatalog);
         LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, -2, 1);
         refreshParams.leftMargin = dp(8);
@@ -241,6 +256,7 @@ public final class MainActivity extends Activity {
         String networkName = wifi.ssid();
         if (state.equals("wifi_connected") && networkName != null) {
             wifiLabel.setText(strings.text("wifi_named", networkName));
+            if (!state.equals(priorWifiState)) settings.edit().putString("last_ssid", networkName).apply();
         } else if (state.equals("wifi_idle") && wifi.network() != null) {
             wifiLabel.setText(strings.text("wifi_system_ready"));
         } else {
@@ -254,29 +270,43 @@ public final class MainActivity extends Activity {
     private void updateControls() {
         profileLabel.setText(strings.text("profile_and_host", profileName(profile), host.isEmpty() ? profile.defaultHost : host));
         configure.setEnabled(!busy);
-        wifiMenu.setEnabled(!busy && !scanning);
+        wifiMenu.setEnabled(!busy);
         live.setEnabled(!busy);
+        capture.setEnabled(!busy);
         refresh.setEnabled(!busy);
-        filters.setVisibility(profile == Profile.V2_MINI ? View.VISIBLE : View.GONE);
         filters.setEnabled(!busy);
-        filters.setText(strings.text("catalog_filter_summary", strings.text(channel == Channel.FRONT ? "front" : "rear"), kindName(kind)));
+        Channel selected = profile == Profile.V2_MINI ? channel : proChannel;
+        Kind category = profile == Profile.V2_MINI ? kind : proKind;
+        filters.setText(strings.text("catalog_filter_summary", channelName(selected), kindName(category)));
         list.setEnabled(!busy);
-        cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
-        cancel.setEnabled(busy);
+        cancel.setVisibility(busy && allowCancellation ? View.VISIBLE : View.GONE);
+        cancel.setEnabled(busy && allowCancellation);
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
     private void showWifiMenu() {
-        String[] choices = labels("wifi_scan", "wifi_manual", "wifi_system", "wifi_disconnect");
+        List<String> options = new ArrayList<>();
+        options.add("wifi_system");
+        if (wifi.supportsInAppConnection()) options.add("wifi_manual");
+        if (wifi.ssid() != null) options.add("wifi_disconnect");
+        String[] choices = labels(options.toArray(new String[0]));
         new AlertDialog.Builder(this).setTitle(strings.text("wifi_menu")).setItems(choices, (dialog, position) -> {
-            switch (position) {
-                case 0 -> requestWifiPermission(wifi.missingScanPermissions(), this::scanWifi);
-                case 1 -> showConnection(null);
-                case 2 -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
-                case 3 -> wifi.disconnect();
+            switch (options.get(position)) {
+                case "wifi_system" -> openSystemWifi();
+                case "wifi_manual" -> showConnection(settings.getString("last_ssid", ""));
+                case "wifi_disconnect" -> wifi.disconnect();
                 default -> { }
             }
-        }).show();
+        }).setNegativeButton(strings.text("cancel"), null).show();
+    }
+
+    private void openSystemWifi() {
+        if (wifi.ssid() != null) wifi.disconnect();
+        try {
+            startActivity(new Intent(Settings.Panel.ACTION_WIFI));
+        } catch (ActivityNotFoundException exception) {
+            startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+        }
     }
 
     private void requestWifiPermission(String[] missing, Runnable action) {
@@ -298,36 +328,9 @@ public final class MainActivity extends Activity {
         if (requestCode != PERMISSION_WIFI) return;
         Runnable action = permissionAction;
         permissionAction = null;
-        boolean granted = false;
-        for (int i = 0; i < grants.length; i++) {
-            if (!permissions[i].equals(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-                    && grants[i] == android.content.pm.PackageManager.PERMISSION_GRANTED) granted = true;
-        }
+        boolean granted = grants.length > 0 && wifi.missingConnectionPermissions().length == 0;
         if (granted && action != null) action.run();
         else message("wifi_permission_denied");
-    }
-
-    private void scanWifi() {
-        scanning = true;
-        wifiLabel.setText(strings.text("wifi_scanning"));
-        updateControls();
-        wifi.scan(found -> {
-            scanning = false;
-            if (isFinishing() || isDestroyed()) return;
-            networkChanged();
-            updateControls();
-            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(strings.text("wifi_scan"));
-            if (found.isEmpty()) dialog.setMessage(strings.text("wifi_scan_empty"));
-            else dialog.setItems(found.toArray(new String[0]), (choice, index) -> showConnection(found.get(index)));
-            dialog.setPositiveButton(strings.text("wifi_manual"), (choice, index) -> showConnection(null))
-                    .setNegativeButton(strings.text("cancel"), null).show();
-        }, () -> {
-            scanning = false;
-            if (isFinishing() || isDestroyed()) return;
-            networkChanged();
-            updateControls();
-            message("wifi_scan_error");
-        });
     }
 
     private void showConnection(String picked) {
@@ -368,6 +371,127 @@ public final class MainActivity extends Activity {
         } catch (IllegalStateException | SecurityException exception) {
             message("wifi_unavailable");
         }
+    }
+
+    private void showSettingsMenu() {
+        String[] options = profile == Profile.V2_PRO
+                ? labels("app_settings", "camera_settings", "wifi_password_change")
+                : labels("app_settings", "wifi_password_change");
+        new AlertDialog.Builder(this).setTitle(strings.text("settings")).setItems(options, (dialog, selected) -> {
+            if (selected == 0) showSettings();
+            else if (profile == Profile.V2_PRO && selected == 1) loadCameraSettings();
+            else showWifiPassword();
+        }).setNegativeButton(strings.text("cancel"), null).show();
+    }
+
+    private void loadCameraSettings() {
+        work("camera_settings_loading", (client, network, cancelled) -> {
+            Map<CameraSetting, Integer> current = client.cameraSettings();
+            return () -> {
+                if (current.isEmpty()) {
+                    listStatus.setText(strings.text("unsupported_camera_setting"));
+                    return;
+                }
+                listStatus.setText(strings.text("camera_settings_loaded"));
+                List<CameraSetting> settings = new ArrayList<>(current.keySet());
+                String[] choices = new String[settings.size()];
+                for (int i = 0; i < choices.length; i++) {
+                    CameraSetting setting = settings.get(i);
+                    choices[i] = strings.text("camera_setting_value", strings.text(settingKey(setting)),
+                            settingValues(setting)[current.get(setting)]);
+                }
+                new AlertDialog.Builder(this).setTitle(strings.text("camera_settings"))
+                        .setItems(choices, (dialog, index) -> {
+                            CameraSetting setting = settings.get(index);
+                            editCameraSetting(setting, current.get(setting));
+                        }).setNegativeButton(strings.text("cancel"), null).show();
+            };
+        });
+    }
+
+    private void editCameraSetting(CameraSetting setting, int current) {
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(strings.text(settingKey(setting)))
+                .setSingleChoiceItems(settingValues(setting), current, null)
+                .setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("save"), (choice, button) -> {
+                    int selected = ((AlertDialog) choice).getListView().getCheckedItemPosition();
+                    if (selected < 0 || selected == current) return;
+                    work("camera_setting_saving", false, (client, network, cancelled) -> {
+                        client.setCameraSetting(setting, selected);
+                        return () -> listStatus.setText(strings.text("camera_setting_saved"));
+                    });
+                }).create();
+        dialog.show();
+    }
+
+    private String settingKey(CameraSetting setting) {
+        return switch (setting) {
+            case VIDEO_QUALITY -> "camera_quality";
+            case LOOP_DURATION -> "camera_loop";
+            case MICROPHONE -> "camera_microphone";
+        };
+    }
+
+    private String[] settingValues(CameraSetting setting) {
+        return switch (setting) {
+            case VIDEO_QUALITY -> labels("quality_uhd", "quality_wqhd", "quality_fhd");
+            case LOOP_DURATION -> labels("loop_one", "loop_three", "loop_five");
+            case MICROPHONE -> labels("setting_off", "setting_on");
+        };
+    }
+
+    private void showWifiPassword() {
+        if (wifi.network() == null) {
+            message("wifi_required");
+            return;
+        }
+        LinearLayout form = form();
+        form.addView(label(strings.text("wifi_password_rules"), 14, INK, false));
+        int passwordType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        EditText first = edit(form, "wifi_password_new", "", passwordType);
+        EditText second = edit(form, "wifi_password_repeat", "", passwordType);
+        for (EditText field : new EditText[]{first, second}) {
+            field.setSaveEnabled(false);
+            field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        }
+        form.addView(label(strings.text("wifi_password_reconnect_hint"), 13, MUTED, false));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(strings.text("wifi_password_change"))
+                .setView(scrolling(form)).setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("wifi_password_apply"), null).create();
+        dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String password = first.getText().toString();
+            if (!DashcamClient.validWifiPassword(password)) {
+                first.setError(strings.text("wifi_password_rules"));
+                return;
+            }
+            if (!password.contentEquals(second.getText())) {
+                second.setError(strings.text("wifi_password_mismatch"));
+                return;
+            }
+            first.setText("");
+            second.setText("");
+            dialog.dismiss();
+            changeWifiPassword(password);
+        });
+    }
+
+    private void changeWifiPassword(String password) {
+        work("wifi_password_changing", false, (client, network, cancelled) -> {
+            WifiPasswordResult result = client.changeWifiPassword(password);
+            return () -> {
+                String status = switch (result) {
+                    case ACKNOWLEDGED -> "wifi_password_changed";
+                    case RESTART_UNCONFIRMED -> "wifi_password_restart_unconfirmed";
+                    case CHANGE_UNCONFIRMED -> "wifi_password_change_unconfirmed";
+                };
+                listStatus.setText(strings.text(status));
+                new AlertDialog.Builder(this).setTitle(strings.text("wifi_password_change"))
+                        .setMessage(strings.text(status)).setNegativeButton(strings.text("done"), null)
+                        .setPositiveButton(strings.text("wifi_system"), (dialog, button) -> openSystemWifi()).show();
+            };
+        });
     }
 
     private void showSettings() {
@@ -414,16 +538,27 @@ public final class MainActivity extends Activity {
 
     private void showFilters() {
         LinearLayout form = form();
-        Spinner channels = spinner(form, "channel", labels("front", "rear"), channel.ordinal());
-        Spinner kinds = spinner(form, "kind", labels("normal", "event", "photo"), kind.ordinal());
+        boolean mini = profile == Profile.V2_MINI;
+        Spinner channels = spinner(form, "channel", mini ? labels("front", "rear") : labels("all_channels", "front", "rear", "cabin"),
+                mini ? channel.ordinal() : proChannel == null ? 0 : proChannel.ordinal() + 1);
+        Spinner kinds = spinner(form, "kind", mini ? labels("normal", "event", "photo") : labels("all_recordings", "normal", "event", "photo"),
+                mini ? kind.ordinal() : proKind == null ? 0 : proKind.ordinal() + 1);
         new AlertDialog.Builder(this).setTitle(strings.text("filters")).setView(form)
                 .setNegativeButton(strings.text("cancel"), null).setPositiveButton(strings.text("apply"), (dialog, which) -> {
-                    channel = Channel.values()[channels.getSelectedItemPosition()];
-                    kind = Kind.values()[kinds.getSelectedItemPosition()];
-                    settings.edit().putBoolean("rear", channel == Channel.REAR).putInt("kind", kind.ordinal()).apply();
+                    int selected = channels.getSelectedItemPosition();
+                    int category = kinds.getSelectedItemPosition();
+                    if (mini) {
+                        channel = Channel.values()[selected];
+                        kind = Kind.values()[category];
+                        settings.edit().putBoolean("rear", channel == Channel.REAR).putInt("kind", kind.ordinal()).apply();
+                    } else {
+                        proChannel = selected == 0 ? null : Channel.values()[selected - 1];
+                        proKind = category == 0 ? null : Kind.values()[category - 1];
+                        settings.edit().putInt("pro_channel", selected - 1).putInt("pro_kind", category - 1).apply();
+                    }
                     resetCatalog();
                     updateControls();
-                    loadCatalog();
+                    if (wifi.network() != null) loadCatalog();
                 }).show();
     }
 
@@ -434,8 +569,8 @@ public final class MainActivity extends Activity {
     }
 
     private void loadCatalog() {
-        Channel selected = channel;
-        Kind category = kind;
+        Channel selected = profile == Profile.V2_MINI ? channel : proChannel;
+        Kind category = profile == Profile.V2_MINI ? kind : proKind;
         work("loading", (client, network, cancelled) -> {
             List<Recording> result = client.listRecordings(selected, category);
             if (cancelled.get()) throw new InterruptedIOException();
@@ -448,27 +583,60 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void capturePhoto() {
+        work("capture_pending", false, (client, network, cancelled) -> {
+            client.capturePhoto();
+            return () -> listStatus.setText(strings.text("capture_saved"));
+        });
+    }
+
     private void openLive() {
         Channel selected = channel;
-        String selectedLanguage = language;
         work("live_connecting", (client, network, cancelled) -> {
             URI address = client.streamUrl(selected);
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("live_ready"));
-                Intent player = new Intent(this, LiveActivity.class)
-                        .putExtra(LiveActivity.EXTRA_URL, address.toASCIIString())
-                        .putExtra(LiveActivity.EXTRA_LANGUAGE, selectedLanguage)
-                        .putExtra(LiveActivity.EXTRA_NETWORK, network);
-                startActivity(player);
+                openPlayer(address, network, null);
             };
         });
     }
 
     private void showRecording(Recording item) {
-        new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.path())
+        AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.path())
                 .setNegativeButton(strings.text("cancel"), null)
-                .setPositiveButton(strings.text("download"), (dialog, which) -> download(item)).show();
+                .setPositiveButton(strings.text("download"), (dialog, which) -> download(item));
+        if (isVideo(item)) menu.setNeutralButton(strings.text("watch_recording"), (dialog, which) -> watchRecording(item));
+        menu.show();
+    }
+
+    private static boolean isVideo(Recording item) {
+        String name = item.path().toLowerCase(Locale.ROOT);
+        int dot = name.lastIndexOf('.');
+        if (dot < 0) return false;
+        String type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substring(dot + 1));
+        return (type != null && type.startsWith("video/")) || name.endsWith(".ts") || name.endsWith(".m4v");
+    }
+
+    private void watchRecording(Recording item) {
+        work("recording_connecting", (client, network, cancelled) -> {
+            URI address = client.recordingUri(item);
+            if (cancelled.get()) throw new InterruptedIOException();
+            return () -> {
+                listStatus.setText(strings.text("catalog_count", recordings.size()));
+                openPlayer(address, network, item.name());
+            };
+        });
+    }
+
+    private void openPlayer(URI address, Network network, String title) {
+        Intent player = new Intent(this, LiveActivity.class)
+                .putExtra(LiveActivity.EXTRA_URL, address.toASCIIString())
+                .putExtra(LiveActivity.EXTRA_LANGUAGE, language)
+                .putExtra(LiveActivity.EXTRA_NETWORK, network)
+                .putExtra(LiveActivity.EXTRA_TIMEOUT, timeout * 1000);
+        if (title != null) player.putExtra(LiveActivity.EXTRA_RECORDING, true).putExtra(LiveActivity.EXTRA_TITLE, title);
+        startActivity(player);
     }
 
     private void download(Recording item) {
@@ -537,6 +705,10 @@ public final class MainActivity extends Activity {
     }
 
     private void work(String status, Work action) {
+        work(status, true, action);
+    }
+
+    private void work(String status, boolean cancellable, Work action) {
         if (busy) return;
         Network network = wifi.network();
         if (network == null) {
@@ -554,6 +726,7 @@ public final class MainActivity extends Activity {
         }
         cancellation = token;
         busy = true;
+        allowCancellation = cancellable;
         progress.setIndeterminate(true);
         listStatus.setText(strings.text(status));
         updateControls();
@@ -618,7 +791,13 @@ public final class MainActivity extends Activity {
         return strings.text("size_bytes", size);
     }
 
-    private String kindName(Kind value) { return strings.text(value.name().toLowerCase(Locale.ROOT)); }
+    private String kindName(Kind value) {
+        return strings.text(value == null ? "all_recordings" : value.name().toLowerCase(Locale.ROOT));
+    }
+
+    private String channelName(Channel value) {
+        return strings.text(value == null ? "all_channels" : value.name().toLowerCase(Locale.ROOT));
+    }
     private String profileName(Profile value) { return value == Profile.V2_MINI ? "Baseus V2 Mini" : "Baseus V2 Pro"; }
     private void message(String key) { Toast.makeText(this, strings.text(key), Toast.LENGTH_LONG).show(); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

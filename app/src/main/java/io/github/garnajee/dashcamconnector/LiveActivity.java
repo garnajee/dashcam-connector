@@ -6,12 +6,15 @@ import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import androidx.annotation.OptIn;
@@ -19,15 +22,30 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.rtsp.RtspMediaSource;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.ui.PlayerView;
+
+import java.net.Proxy;
+import java.util.Arrays;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
 
 @OptIn(markerClass = UnstableApi.class)
 public final class LiveActivity extends Activity {
     static final String EXTRA_URL = "camera_url";
     static final String EXTRA_LANGUAGE = "language";
     static final String EXTRA_NETWORK = "camera_network";
+    static final String EXTRA_RECORDING = "recording";
+    static final String EXTRA_TITLE = "recording_title";
+    static final String EXTRA_TIMEOUT = "network_timeout";
 
     private Strings strings;
     private Uri source;
@@ -37,10 +55,30 @@ public final class LiveActivity extends Activity {
     private TextView status;
     private Button toggle;
     private Button retry;
+    private SeekBar seek;
+    private TextView durationLabel;
+    private OkHttpClient http;
+    private boolean recording;
+    private boolean scrubbing;
+    private boolean wasPlaying = true;
+    private long position;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable clock = new Runnable() {
+        @Override public void run() {
+            if (player == null || !recording) return;
+            updateSeek();
+            ui.postDelayed(this, 250);
+        }
+    };
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         strings = new Strings(this, getIntent().getStringExtra(EXTRA_LANGUAGE));
+        recording = getIntent().getBooleanExtra(EXTRA_RECORDING, false);
+        if (state != null) {
+            position = state.getLong("position");
+            wasPlaying = state.getBoolean("playing", true);
+        }
         String url = getIntent().getStringExtra(EXTRA_URL);
         if (url != null) source = Uri.parse(url);
         network = playbackNetwork();
@@ -59,26 +97,39 @@ public final class LiveActivity extends Activity {
             }
             return insets;
         });
-        root.addView(text("live_title", 20), new LinearLayout.LayoutParams(-1, -2));
+        TextView heading = text(recording ? "recording_player_title" : "live_title", 20);
+        String title = getIntent().getStringExtra(EXTRA_TITLE);
+        if (recording && title != null) heading.setText(title);
+        heading.setMaxLines(2);
+        heading.setAccessibilityHeading(true);
+        root.addView(heading, new LinearLayout.LayoutParams(-1, -2));
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
         surface = new PlayerView(this);
         surface.setUseController(false);
         screen.addView(surface, new FrameLayout.LayoutParams(-1, -1));
-        status = text("live_connecting", 15);
+        status = text(recording ? "recording_connecting" : "live_connecting", 15);
         status.setGravity(Gravity.CENTER);
         status.setBackgroundColor(0xac101c31);
         status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         screen.addView(status, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         root.addView(screen, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (recording) addTimeline(root);
         LinearLayout buttons = new LinearLayout(this);
         buttons.setPadding(12, 4, 12, 4);
         toggle = button("live_pause", () -> {
             if (player == null) return;
-            if (player.getPlayWhenReady()) player.pause();
-            else player.play();
+            if (player.getPlayWhenReady()) {
+                player.pause();
+            } else {
+                if (player.getPlaybackState() == Player.STATE_ENDED) player.seekTo(0);
+                player.play();
+            }
         });
-        retry = button("live_retry", this::startPlayback);
+        retry = button("live_retry", () -> {
+            network = CameraWifi.get(this).network();
+            startPlayback();
+        });
         Button close = button("live_close", this::finish);
         buttons.addView(toggle, new LinearLayout.LayoutParams(0, -2, 1));
         buttons.addView(retry, new LinearLayout.LayoutParams(0, -2, 1));
@@ -102,55 +153,148 @@ public final class LiveActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        rememberPosition();
         release();
         super.onStop();
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        rememberPosition();
+        state.putLong("position", position);
+        state.putBoolean("playing", wasPlaying);
+        super.onSaveInstanceState(state);
+    }
+
+    private void rememberPosition() {
+        if (recording && player != null && player.getPlayerError() == null) {
+            position = player.getCurrentPosition();
+            wasPlaying = player.getPlayWhenReady();
+        }
+    }
+
     private void startPlayback() {
         release();
-        if (source == null || !"rtsp".equalsIgnoreCase(source.getScheme()) || network == null) {
+        String scheme = recording ? "http" : "rtsp";
+        if (source == null || !scheme.equalsIgnoreCase(source.getScheme()) || network == null) {
             error();
             return;
         }
-        status.setText(strings.text("live_connecting"));
+        status.setText(strings.text(recording ? "recording_connecting" : "live_connecting"));
         status.setVisibility(View.VISIBLE);
         toggle.setEnabled(true);
-        toggle.setText(strings.text("live_pause"));
+        toggle.setText(strings.text(wasPlaying ? "live_pause" : "live_play"));
         retry.setVisibility(View.GONE);
-        player = new ExoPlayer.Builder(this).build();
+        DefaultLoadControl buffers = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(recording ? 3000 : 1000, recording ? 12000 : 4000, 250, 750)
+                .build();
+        player = new ExoPlayer.Builder(this).setLoadControl(buffers).build();
         surface.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
                 if (state == Player.STATE_READY) status.setVisibility(View.GONE);
-                else if (state == Player.STATE_BUFFERING) status.setVisibility(View.VISIBLE);
-                else if (state == Player.STATE_ENDED) error();
+                else if (state == Player.STATE_BUFFERING) {
+                    status.setText(strings.text(recording ? "recording_connecting" : "live_connecting"));
+                    status.setVisibility(View.VISIBLE);
+                } else if (state == Player.STATE_ENDED) {
+                    if (recording) player.pause();
+                    else error();
+                }
             }
             @Override public void onPlayWhenReadyChanged(boolean playing, int reason) {
                 toggle.setText(strings.text(playing ? "live_pause" : "live_play"));
             }
             @Override public void onPlayerError(PlaybackException exception) {
+                if (recording) position = player.getCurrentPosition();
                 error();
             }
         });
-        RtspMediaSource media = new RtspMediaSource.Factory().setSocketFactory(network.getSocketFactory())
-                .setForceUseRtpTcp(true).setTimeoutMs(8000).createMediaSource(MediaItem.fromUri(source));
-        player.setMediaSource(media);
+        MediaItem item = MediaItem.fromUri(source);
+        MediaSource media;
+        if (recording) {
+            long timeout = Math.max(1000, Math.min(60000, getIntent().getIntExtra(EXTRA_TIMEOUT, 10000)));
+            http = new OkHttpClient.Builder()
+                    .proxy(Proxy.NO_PROXY)
+                    .socketFactory(network.getSocketFactory())
+                    .dns(host -> Arrays.asList(network.getAllByName(host)))
+                    .connectTimeout(timeout, TimeUnit.MILLISECONDS)
+                    .readTimeout(timeout, TimeUnit.MILLISECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build();
+            media = new ProgressiveMediaSource.Factory(new OkHttpDataSource.Factory(http))
+                    .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(2)).createMediaSource(item);
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
+        } else {
+            media = new RtspMediaSource.Factory().setSocketFactory(network.getSocketFactory())
+                    .setForceUseRtpTcp(true).setTimeoutMs(8000).createMediaSource(item);
+        }
+        player.setMediaSource(media, recording ? position : 0);
         player.prepare();
-        player.play();
+        player.setPlayWhenReady(wasPlaying);
+        if (recording) ui.post(clock);
     }
 
     private void error() {
         toggle.setEnabled(false);
         retry.setVisibility(View.VISIBLE);
-        status.setText(strings.text("live_error"));
+        status.setText(strings.text(recording ? "recording_error" : "live_error"));
         status.setVisibility(View.VISIBLE);
     }
 
     private void release() {
-        if (player == null) return;
-        surface.setPlayer(null);
-        player.release();
-        player = null;
+        ui.removeCallbacks(clock);
+        if (player != null) {
+            surface.setPlayer(null);
+            player.release();
+            player = null;
+        }
+        if (http != null) {
+            http.dispatcher().cancelAll();
+            http.connectionPool().evictAll();
+            http = null;
+        }
+    }
+
+    private void addTimeline(LinearLayout root) {
+        seek = new SeekBar(this);
+        seek.setEnabled(false);
+        seek.setContentDescription(strings.text("recording_position"));
+        root.addView(seek, new LinearLayout.LayoutParams(-1, -2));
+        durationLabel = text("recording_position", 12);
+        durationLabel.setGravity(Gravity.CENTER_HORIZONTAL);
+        root.addView(durationLabel, new LinearLayout.LayoutParams(-1, -2));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onStartTrackingTouch(SeekBar bar) { scrubbing = true; }
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                scrubbing = false;
+                if (player != null && player.isCurrentMediaItemSeekable()) player.seekTo(bar.getProgress());
+            }
+            @Override public void onProgressChanged(SeekBar bar, int value, boolean fromUser) {
+                if (fromUser && player != null) {
+                    durationLabel.setText(strings.text("recording_time", time(value), time(player.getDuration())));
+                    if (!scrubbing && player.isCurrentMediaItemSeekable()) player.seekTo(value);
+                }
+            }
+        });
+    }
+
+    private void updateSeek() {
+        long length = player.getDuration();
+        long current = player.getCurrentPosition();
+        boolean seekable = length > 0 && player.isCurrentMediaItemSeekable();
+        seek.setEnabled(seekable);
+        if (!scrubbing) {
+            seek.setMax((int) Math.min(Integer.MAX_VALUE, Math.max(1, length)));
+            seek.setProgress((int) Math.min(Integer.MAX_VALUE, current));
+            String label = strings.text("recording_time", time(current), time(length));
+            if (!label.contentEquals(durationLabel.getText())) durationLabel.setText(label);
+        }
+    }
+
+    private static String time(long millis) {
+        if (millis < 0) return "–:––";
+        long seconds = millis / 1000;
+        return seconds / 60 + ":" + (seconds % 60 < 10 ? "0" : "") + seconds % 60;
     }
 
     private TextView text(String key, int size) {

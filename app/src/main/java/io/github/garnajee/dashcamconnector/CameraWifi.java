@@ -3,16 +3,12 @@ package io.github.garnajee.dashcamconnector;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Application;
-import android.content.BroadcastReceiver;
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
-import android.net.wifi.ScanResult;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
@@ -20,25 +16,21 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.function.Consumer;
+import java.util.Set;
 
-/** Owns the system network request while any screen is using the camera. */
+/** Owns the camera request and observes Wi-Fi selected in system settings. */
 final class CameraWifi {
+    private static final int CONNECT_TIMEOUT_MS = 60_000;
     private static CameraWifi instance;
-    private static final long SCAN_TIMEOUT_MS = 8500;
-    private static final int CONNECT_TIMEOUT_MS = 60000;
 
     private final Application app;
     private final WifiManager wifi;
     private final ConnectivityManager connectivity;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Map<String, Boolean> wpa3Only = new HashMap<>();
     private final List<Runnable> listeners = new ArrayList<>();
+    private final Set<Network> observedWifi = new HashSet<>();
     private ConnectivityManager.NetworkCallback request;
     private Network cameraNetwork;
     private String ssid;
@@ -55,113 +47,38 @@ final class CameraWifi {
         this.app = app;
         wifi = app.getSystemService(WifiManager.class);
         connectivity = app.getSystemService(ConnectivityManager.class);
+        if (connectivity != null) observeSystemWifi();
     }
 
-    String[] missingScanPermissions() {
-        return locationPermissions();
+    boolean supportsInAppConnection() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
     }
 
     String[] missingConnectionPermissions() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            String permission = Manifest.permission.NEARBY_WIFI_DEVICES;
-            return granted(permission) ? new String[0] : new String[]{permission};
-        }
-        return locationPermissions();
-    }
-
-    private String[] locationPermissions() {
-        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+        if (!supportsInAppConnection()) return new String[0];
+        String permission = Manifest.permission.NEARBY_WIFI_DEVICES;
+        if (app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
             return new String[0];
         }
-        return new String[]{Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION};
-    }
-
-    private boolean granted(String permission) {
-        return app.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
-    }
-
-    @SuppressLint("MissingPermission")
-    @SuppressWarnings("deprecation")
-    void scan(Consumer<List<String>> onResults, Runnable onFailure) {
-        if (wifi == null || !wifi.isWifiEnabled() || missingScanPermissions().length != 0) {
-            onFailure.run();
-            return;
-        }
-        final class Scan extends BroadcastReceiver implements Runnable {
-            boolean registered;
-            boolean finished;
-
-            @Override
-            public void onReceive(Context context, Intent intent) {
-                run();
-            }
-
-            @Override
-            public void run() {
-                if (finished) return;
-                finished = true;
-                main.removeCallbacks(this);
-                if (registered) app.unregisterReceiver(this);
-                try {
-                    Map<String, Boolean> networks = new HashMap<>();
-                    for (ScanResult result : wifi.getScanResults()) {
-                        if (result.SSID == null || result.SSID.isEmpty()) continue;
-                        String security = result.capabilities;
-                        boolean saeOnly = security != null && security.contains("SAE") && !security.contains("PSK");
-                        networks.merge(result.SSID, saeOnly, (a, b) -> a && b);
-                    }
-                    wpa3Only.clear();
-                    wpa3Only.putAll(networks);
-                    List<String> names = new ArrayList<>(networks.keySet());
-                    names.sort(Comparator.comparing((String name) -> !looksLikeCamera(name))
-                            .thenComparing(String.CASE_INSENSITIVE_ORDER));
-                    onResults.accept(names);
-                } catch (SecurityException exception) {
-                    onFailure.run();
-                }
-            }
-        }
-
-        Scan receiver = new Scan();
-        try {
-            IntentFilter filter = new IntentFilter(WifiManager.SCAN_RESULTS_AVAILABLE_ACTION);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                app.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
-            } else {
-                app.registerReceiver(receiver, filter);
-            }
-            receiver.registered = true;
-            if (wifi.startScan()) {
-                main.postDelayed(receiver, SCAN_TIMEOUT_MS);
-            } else {
-                receiver.run();
-            }
-        } catch (SecurityException exception) {
-            receiver.run();
-        }
-    }
-
-    static boolean looksLikeCamera(String name) {
-        String lower = name.toLowerCase(Locale.ROOT);
-        return lower.contains("baseus") || lower.contains("dashcam") || lower.contains("dash cam");
+        return new String[]{permission};
     }
 
     @SuppressLint("MissingPermission")
     void connect(String name, String passphrase) {
+        if (!supportsInAppConnection()) {
+            throw new IllegalStateException("Use Android Wi-Fi settings on this version");
+        }
         if (wifi == null || connectivity == null || !wifi.isWifiEnabled()) {
             throw new IllegalStateException("Wi-Fi unavailable");
         }
         if (missingConnectionPermissions().length != 0) {
-            throw new SecurityException("Wi-Fi permission required");
+            throw new SecurityException("Nearby Wi-Fi permission required");
+        }
+        if (name == null || name.isEmpty()) {
+            throw new IllegalArgumentException("Wi-Fi network name required");
         }
         WifiNetworkSpecifier.Builder specifier = new WifiNetworkSpecifier.Builder().setSsid(name);
-        if (!passphrase.isEmpty()) {
-            if (Boolean.TRUE.equals(wpa3Only.get(name))) {
-                specifier.setWpa3Passphrase(passphrase);
-            } else {
-                specifier.setWpa2Passphrase(passphrase);
-            }
-        }
+        if (!passphrase.isEmpty()) specifier.setWpa2Passphrase(passphrase);
         NetworkRequest target = new NetworkRequest.Builder()
                 .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -181,6 +98,7 @@ final class CameraWifi {
             @Override
             public void onLost(Network network) {
                 if (request != this || !network.equals(cameraNetwork)) return;
+                observedWifi.remove(network);
                 cameraNetwork = null;
                 update("wifi_lost");
             }
@@ -195,12 +113,12 @@ final class CameraWifi {
         };
         try {
             connectivity.requestNetwork(target, request, main, CONNECT_TIMEOUT_MS);
-            update("wifi_connecting");
         } catch (RuntimeException exception) {
             releaseRequest();
             update("wifi_unavailable");
             throw exception;
         }
+        update("wifi_connecting");
     }
 
     void disconnect() {
@@ -210,33 +128,54 @@ final class CameraWifi {
     }
 
     private void releaseRequest() {
-        if (request != null) {
+        ConnectivityManager.NetworkCallback previous = request;
+        request = null;
+        if (cameraNetwork != null) observedWifi.remove(cameraNetwork);
+        cameraNetwork = null;
+        if (previous != null) {
             try {
-                connectivity.unregisterNetworkCallback(request);
+                connectivity.unregisterNetworkCallback(previous);
             } catch (IllegalArgumentException ignored) {
                 // Android has already ended the request.
             }
-            request = null;
         }
-        cameraNetwork = null;
     }
 
-    @SuppressWarnings("deprecation")
+    private void observeSystemWifi() {
+        NetworkRequest wifiNetworks = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
+        connectivity.registerNetworkCallback(wifiNetworks, new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                boolean changed = isWifi(capabilities)
+                        ? observedWifi.add(network) : observedWifi.remove(network);
+                if (changed) notifyListeners();
+            }
+
+            @Override
+            public void onLost(Network network) {
+                if (observedWifi.remove(network)) notifyListeners();
+            }
+        }, main);
+    }
+
     Network network() {
-        if (request != null) return cameraNetwork;
+        // Keep an explicit camera selection exclusive until the user returns to system Wi-Fi.
+        if (ssid != null) return cameraNetwork;
         if (connectivity == null) return null;
         Network active = connectivity.getActiveNetwork();
-        if (isWifi(active)) return active;
-        for (Network network : connectivity.getAllNetworks()) {
-            if (isWifi(network)) return network;
-        }
-        return null;
+        if (active != null && isWifi(connectivity.getNetworkCapabilities(active))) return active;
+        if (observedWifi.size() != 1) return null;
+        Network wifiNetwork = observedWifi.iterator().next();
+        return isWifi(connectivity.getNetworkCapabilities(wifiNetwork)) ? wifiNetwork : null;
     }
 
-    private boolean isWifi(Network network) {
-        if (network == null) return false;
-        NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(network);
-        return capabilities != null && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
+    private static boolean isWifi(NetworkCapabilities capabilities) {
+        return capabilities != null
+                && capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                && !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN);
     }
 
     String stateKey() { return state; }
@@ -252,6 +191,12 @@ final class CameraWifi {
 
     private void update(String next) {
         state = next;
-        for (Runnable listener : new ArrayList<>(listeners)) listener.run();
+        notifyListeners();
+    }
+
+    private void notifyListeners() {
+        main.post(() -> {
+            for (Runnable listener : new ArrayList<>(listeners)) listener.run();
+        });
     }
 }

@@ -113,6 +113,72 @@ public final class DashcamClientTest {
         assertEquals(2, queries.size());
     }
 
+    @Test public void proCatalogueFiltersCameraEventsAndChannel() throws Exception {
+        serve(PRO_CATALOG, "<List><File><FilePath>A:/DCIM/front.mp4</FilePath><FileFlag>1</FileFlag><FileType>0</FileType></File>"
+                + "<File><FilePath>A:/DCIM/cabin.mp4</FilePath><FileFlag>1</FileFlag><FileType>1</FileType></File>"
+                + "<File><FilePath>A:/DCIM/rear.mp4</FilePath><FileFlag>0</FileFlag><FileType>2</FileType></File></List>");
+        var client = client(DashcamClient.Profile.V2_PRO);
+        assertEquals(3, client.listRecordings(null, null).size());
+        var events = client.listRecordings(DashcamClient.Channel.CABIN, DashcamClient.Kind.EVENT);
+        assertEquals(1, events.size());
+        assertEquals("DCIM/cabin.mp4", events.get(0).path());
+    }
+
+    @Test public void capturesPhotoUsingTheSelectedCameraProtocol() throws Exception {
+        String pro = "/?custom=1&cmd=2017";
+        String mini = "/cgi-bin/Config.cgi?action=set&property=Video&value=capture";
+        serve(pro, "<Function><Status>0</Status></Function>");
+        serve(mini, "0\r\nOK\r\n");
+        client(DashcamClient.Profile.V2_PRO).capturePhoto();
+        client(DashcamClient.Profile.V2_MINI).capturePhoto();
+        assertEquals(Arrays.asList(pro, mini), queries);
+    }
+
+    @Test public void proSettingsTreat3014StatusAsSettingValue() throws Exception {
+        String read = "/?custom=1&cmd=3014";
+        String write = "/?custom=1&cmd=2007&par=0";
+        serve(read, "<Functions><Function><Cmd>2002</Cmd><Status>2</Status></Function>"
+                + "<Function><Cmd>2003</Cmd><Status>9</Status></Function>"
+                + "<Function><Cmd>2007</Cmd><Status>1</Status></Function></Functions>");
+        serve(write, "<Function><Status>0</Status></Function>");
+        var client = client(DashcamClient.Profile.V2_PRO);
+        Map<DashcamClient.CameraSetting, Integer> settings = client.cameraSettings();
+        assertEquals(Integer.valueOf(2), settings.get(DashcamClient.CameraSetting.VIDEO_QUALITY));
+        assertEquals(Integer.valueOf(1), settings.get(DashcamClient.CameraSetting.MICROPHONE));
+        assertNull(settings.get(DashcamClient.CameraSetting.LOOP_DURATION));
+        client.setCameraSetting(DashcamClient.CameraSetting.MICROPHONE, 0);
+        assertThrows(DashcamClient.CameraException.class,
+                () -> client.setCameraSetting(DashcamClient.CameraSetting.MICROPHONE, 2));
+        assertEquals(Arrays.asList(read, write), queries);
+    }
+
+    @Test public void wifiPasswordChangesUseTheProfileSpecificSetAndApplyRequests() throws Exception {
+        String demo = "Test5678";
+        String proSet = "/?custom=1&cmd=3004&str=" + demo;
+        String proApply = "/?custom=1&cmd=3018";
+        String miniSet = "/cgi-bin/Config.cgi?action=set&property=Net.WIFI_AP.CryptoKey&value=" + demo;
+        String miniApply = "/cgi-bin/Config.cgi?action=set&property=Net.Dev.1.Type%26value%3DAP%26property%3DNet%26value%3Dreset";
+        serve(proSet, "<Function><Status>0</Status></Function>");
+        serve(proApply, "<Function><Status>0</Status></Function>");
+        serve(miniSet, "OK");
+        serve(miniApply, "OK");
+        assertEquals(DashcamClient.WifiPasswordResult.ACKNOWLEDGED,
+                client(DashcamClient.Profile.V2_PRO).changeWifiPassword(demo));
+        assertEquals(DashcamClient.WifiPasswordResult.ACKNOWLEDGED,
+                client(DashcamClient.Profile.V2_MINI).changeWifiPassword(demo));
+        assertEquals(Arrays.asList(proSet, proApply, miniSet, miniApply), queries);
+    }
+
+    @Test public void wifiPasswordValidationAndRestartAreNotRetried() throws Exception {
+        var client = client(DashcamClient.Profile.V2_PRO);
+        assertThrows(DashcamClient.CameraException.class, () -> client.changeWifiPassword("12345678"));
+        assertTrue(queries.isEmpty());
+        String setter = "/?custom=1&cmd=3004&str=Test5678";
+        serve(setter, "<Function><Status>0</Status></Function>");
+        assertEquals(DashcamClient.WifiPasswordResult.RESTART_UNCONFIRMED, client.changeWifiPassword("Test5678"));
+        assertEquals(Arrays.asList(setter, "/?custom=1&cmd=3018"), queries);
+    }
+
     private static final class FixtureConnection extends HttpURLConnection {
         final Response response;
         FixtureConnection(URL url, Response response) { super(url); this.response = response; }

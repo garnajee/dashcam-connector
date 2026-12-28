@@ -1,23 +1,25 @@
 # Dashcam Connector
 
-Application Android libre pour accéder aux dashcams **Baseus V2 Pro** et **V2 Mini** depuis le point d’accès Wi-Fi de la caméra. Licence MIT. [Télécharger l’APK signé](https://github.com/garnajee/dashcam-connector/releases/latest)
+Application Android libre pour accéder aux dashcams **Baseus V2 Pro** et **V2 Mini** depuis le point d’accès Wi-Fi de la caméra. Le catalogue, le lecteur, les téléchargements et les réglages pris en charge fonctionnent en local, sans compte Baseus. Licence MIT. [Télécharger l’APK signé](https://github.com/garnajee/dashcam-connector/releases/latest)
 
 ## Utilisation
 
-1. Activez le Wi-Fi de la caméra, ouvrez **Wi-Fi** dans l’application et choisissez **Rechercher le réseau de la caméra**.
-2. Sélectionnez son réseau, saisissez son mot de passe si nécessaire et confirmez la connexion dans Android.
-3. Ouvrez **Vue en direct** ou **Charger les fichiers**. Touchez un enregistrement pour le télécharger dans **Téléchargements / Dashcam Connector**.
-
-L’application met les réseaux dont le nom contient Baseus ou Dashcam en tête de liste. Vous pouvez aussi saisir le SSID à la main ou rejoindre le réseau depuis les réglages Android. [Guide Wi-Fi](wiki/Connexion-Wi-Fi.md)
+1. Activez le Wi-Fi de la caméra. Dans l’application, ouvrez **Wi-Fi** puis **Choisir le réseau de la caméra dans Android**. Sur Android 13 ou plus récent, vous pouvez aussi saisir le SSID exact dans l’app.
+2. Rejoignez le réseau de la caméra et sélectionnez le modèle dans **Réglages**. L’app ne demande pas la localisation. La saisie du SSID dans l’app utilise l’autorisation Android **Appareils à proximité**.
+3. Ouvrez **Vue en direct** ou **Charger les fichiers**. Touchez une vidéo pour la visionner depuis la caméra ou la télécharger dans **Téléchargements / Dashcam Connector**.
 
 | Fonction | V2 Pro | V2 Mini |
 | --- | --- | --- |
 | Adresse par défaut | `192.168.1.254` | `192.168.1.1` |
-| Catalogue | Catalogue de la caméra | Pages avec filtres par canal et catégorie |
-| Export local | Téléchargement avec progression et annulation | Téléchargement avec progression et annulation |
-| Direct RTSP | URL annoncée par la caméra | Selon le mode du micrologiciel, flux par canal avant ou arrière |
+| Catalogue et filtres | Canaux et catégories annoncés par la caméra | Pages avec filtres par canal et catégorie |
+| Lecture et export | Lecture progressive, téléchargement avec reprise conditionnelle | Lecture progressive, téléchargement avec reprise conditionnelle |
+| Direct RTSP | URL annoncée par la caméra | Selon le micrologiciel, flux par canal avant ou arrière |
+| Photo et mot de passe Wi-Fi | Disponibles dans l’app | Disponibles dans l’app |
+| Réglages caméra | Résolution, durée des clips et micro, selon les valeurs annoncées | Réglages disponibles sur la caméra elle-même |
 
-**Réglages** permet de choisir le modèle, de saisir une adresse et un port personnalisés et de régler le délai réseau. La langue du système est utilisée par défaut. Les locales `fr-FR` et `en-US` sont disponibles dans l’application et stockées en JSON. [Fonctions et réglages](wiki/Fonctionnalites.md)
+Le lecteur ouvre la vidéo sans attendre un téléchargement complet. Les déplacements dans la vidéo et la reprise d’un téléchargement dépendent des réponses HTTP du micrologiciel. Le débit et le délai d’affichage dépendent du Wi-Fi et du format des fichiers.
+
+**Réglages** permet de choisir le modèle, de saisir une adresse et un port personnalisés et de régler le délai réseau. La langue du système est utilisée par défaut. Les locales `fr-FR` et `en-US` sont disponibles dans l’application et stockées en JSON. [Guide Wi-Fi et changement de mot de passe](wiki/Connexion-Wi-Fi.md) · [Fonctions et réglages](wiki/Fonctionnalites.md)
 
 ## Build et tests
 
@@ -29,7 +31,7 @@ Android 10 ou plus récent pour installer l’application. Pour compiler, utilis
 
 L’APK de développement est dans `app/build/outputs/apk/debug/`. GitHub Actions construit un APK lorsque le code, les ressources, les tests Android ou les fichiers de build changent. La branche principale produit une release si les secrets de signature sont configurés. [Build, signature et CI](wiki/Build-et-signature.md)
 
-Les échanges des deux profils ont été établis à partir d’une analyse statique et de réponses simulées. La connexion et le direct sur caméra physique restent à valider. [Wiki](wiki/Home.md) · [Diagnostic](wiki/Diagnostic.md)
+Les échanges ont été établis à partir d’une analyse statique et de réponses simulées. La connexion, la lecture et les commandes de réglage restent à valider sur caméra physique. [Wiki](wiki/Home.md) · [Diagnostic](wiki/Diagnostic.md)
 
 ## CLI Python
 

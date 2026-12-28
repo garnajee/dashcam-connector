@@ -1,6 +1,6 @@
 # Dashcam Connector
 
-Dashcam Connector relie un téléphone Android au point d’accès Wi-Fi local d’une Baseus V2 Pro ou V2 Mini. L’application permet de regarder le direct dans un lecteur intégré, de consulter les fichiers et de les enregistrer dans les téléchargements Android.
+Dashcam Connector relie un téléphone Android au point d’accès Wi-Fi local d’une Baseus V2 Pro ou V2 Mini sans compte Baseus ni autorisation de localisation. L’application permet de regarder le direct, de visionner les enregistrements à distance, de les télécharger et de configurer le mot de passe Wi-Fi de la caméra.
 
 - [Trouver la caméra et rejoindre son Wi-Fi](Connexion-Wi-Fi.md)
 - [Direct, catalogue, export et réglages](Fonctionnalites.md)

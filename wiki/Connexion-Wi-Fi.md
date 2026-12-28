@@ -1,19 +1,18 @@
 # Connexion au Wi-Fi de la caméra
 
 1. Allumez la caméra et activez son point d’accès Wi-Fi depuis ses commandes.
-2. Sur le téléphone, ouvrez **Wi-Fi** puis **Rechercher le réseau de la caméra**. Les noms contenant Baseus ou Dashcam sont affichés en premier.
-3. Sélectionnez le réseau de la caméra. Saisissez son mot de passe. Pour un point d’accès ouvert, laissez le champ vide.
-4. Confirmez la demande réseau d’Android. La connexion établie apparaît dans l’en-tête de l’application.
-5. Vérifiez le modèle dans **Réglages**. L’application propose automatiquement un profil si le SSID contient V2 Mini ou V2 Pro et que l’adresse est restée en mode automatique.
+2. Ouvrez **Wi-Fi** dans Dashcam Connector puis **Choisir le réseau de la caméra dans Android**.
+3. Sélectionnez le réseau de la dashcam. Saisissez son mot de passe si nécessaire et revenez dans l’application.
+4. Vérifiez le modèle dans **Réglages → Réglages de l’application**. Lancez le catalogue ou le direct.
 
-Le scan des réseaux Wi-Fi utilise la permission de localisation précise exigée par Android. Sur Android 13 et les versions suivantes, joindre le réseau depuis l’application demande l’autorisation **Appareils à proximité**. Les dialogues sont gérés par Android. Le mot de passe saisi n’est pas enregistré dans les préférences de l’application.
+Android gère la recherche et la sélection du réseau dans son propre panneau Wi-Fi. Ce parcours fonctionne sur Android 10 et les versions suivantes. Dashcam Connector n’accède pas à la localisation. À partir d’Android 13, **Se connecter par nom de réseau** permet aussi de fournir le SSID exact dans l’application. Ce parcours utilise **Appareils à proximité**, puis la confirmation Android. L’app propose automatiquement un profil si le SSID saisi indique V2 Mini ou V2 Pro et que son adresse est automatique.
 
-## Réseau renommé ou déjà connecté
+**Libérer la connexion à la caméra** termine une connexion demandée par l’application. Une connexion faite dans les réglages Android se gère depuis ces mêmes réglages. Le catalogue, le téléchargement et le lecteur utilisent le Wi-Fi sélectionné. Une caméra peut fournir cette liaison sans donner accès à Internet.
 
-L’action **Saisir un nom de réseau** permet d’entrer le SSID directement. Vous pouvez aussi ouvrir **Réglages Wi-Fi Android**, rejoindre la caméra et revenir dans l’application. Cette méthode permet d’utiliser les modes de sécurité pris en charge par le téléphone pour une connexion système.
+## Changer le mot de passe
 
-**Libérer la connexion à la caméra** termine la demande réseau créée par l’application. Une connexion faite dans les réglages Android se gère depuis ces mêmes réglages.
+Une fois connecté à votre caméra, ouvrez **Réglages → Changer le mot de passe Wi-Fi**. Saisissez deux fois huit caractères ASCII alphanumériques, dont au moins une lettre et un chiffre, puis confirmez. Les modèles V2 Pro et V2 Mini disposent d’une commande locale de mise à jour et de redémarrage du point d’accès. L’app ne conserve pas le nouveau mot de passe dans ses réglages.
 
-Le catalogue et le téléchargement utilisent la liaison Wi-Fi Android sélectionnée. Le lecteur RTSP utilise également les sockets de cette liaison. La caméra peut fournir le Wi-Fi sans offrir d’accès à Internet.
+Attendez que le réseau réapparaisse. Rejoignez-le avec le nouveau mot de passe. Si Android essaie encore l’ancien, utilisez **Oublier** pour ce réseau dans les réglages Wi-Fi puis rejoignez-le à nouveau. Si la caméra coupe la liaison avant l’accusé de réception, l’app indique que le résultat reste à vérifier. Faites cette vérification avant de répéter le changement.
 
 [Accueil](Home.md) · [Diagnostic](Diagnostic.md)
