@@ -30,6 +30,8 @@ Utilisez votre propre conteneur de signature PKCS#12. Fournissez le chemin du fi
 
 Utilisez le même certificat pour livrer des mises à jour Android de la même application. Gardez une sauvegarde privée de la clé. Le choix de la variante release active la réduction du bytecode et des ressources.
 
+L’APK de la version 0.1.0 est accompagné d’un fichier `.sha256`. Après `apksigner verify --print-certs`, le SHA-256 du certificat de cette release est `f2ca625731c31a738692def2a174340e16c35183c4ffcff8c3b59f6f0a7d904f`. [Release 0.1.0](https://github.com/garnajee/dashcam-connector/releases/tag/v0.1.0)
+
 ## GitHub Actions
 
 Le workflow **Android APK** se déclenche sur les modifications des sources, ressources, tests Android et fichiers de build qu’il liste explicitement. Les changements apportés à ce wiki, au README, au journal et à la CLI Python sont hors de ce périmètre. Un lancement manuel reste disponible.
