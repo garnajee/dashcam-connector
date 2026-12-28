@@ -8,7 +8,7 @@
 
 Le scan des réseaux Wi-Fi utilise la permission de localisation précise exigée par Android. Sur Android 13 et les versions suivantes, joindre le réseau depuis l’application demande l’autorisation **Appareils à proximité**. Les dialogues sont gérés par Android. Le mot de passe saisi n’est pas enregistré dans les préférences de l’application.
 
-## Réseau masqué, renommé ou déjà connecté
+## Réseau renommé ou déjà connecté
 
 L’action **Saisir un nom de réseau** permet d’entrer le SSID directement. Vous pouvez aussi ouvrir **Réglages Wi-Fi Android**, rejoindre la caméra et revenir dans l’application. Cette méthode permet d’utiliser les modes de sécurité pris en charge par le téléphone pour une connexion système.
 
