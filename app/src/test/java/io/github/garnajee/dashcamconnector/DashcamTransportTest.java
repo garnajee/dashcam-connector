@@ -71,7 +71,7 @@ public final class DashcamTransportTest {
     }
 
     @Test public void resumesTimedOutReadsAndLearnsTheTotalFromContentRange() throws Exception {
-        Response first = new Response(200, -1, VALIDATOR, null, "123", true);
+        Response first = new Response(200, -1, VALIDATOR, null, "123", true, 1);
         Transport transport = new Transport(first, response(206, -1, VALIDATOR, "bytes 3-7/8", "45678"));
         var output = new ByteArrayOutputStream();
         var unknownSize = new DashcamClient.Recording(ITEM.path(), ITEM.name(), -1, "");
@@ -81,8 +81,34 @@ public final class DashcamTransportTest {
                 .download(unknownSize, output, (received, total) -> progressTotals.add(total), () -> false);
 
         assertEquals("12345678", output.toString(StandardCharsets.UTF_8));
-        assertEquals(List.of(-1L, 8L), progressTotals);
+        assertEquals(Long.valueOf(-1), progressTotals.get(0));
+        assertEquals(Long.valueOf(8), progressTotals.get(progressTotals.size() - 1));
         assertEquals("bytes=3-", transport.requests.get(1).getRequestProperty("Range"));
+    }
+
+    @Test public void coalescesSmallReadsIntoLargerOutputBlocks() throws Exception {
+        String content = "x".repeat(512 * 1024 + 17);
+        Response fragmented = new Response(200, content.length(), null, null, content, false, 1024);
+        Transport transport = new Transport(fragmented);
+        List<Integer> blockSizes = new ArrayList<>();
+        var output = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] buffer, int offset, int size) {
+                blockSizes.add(size);
+                super.write(buffer, offset, size);
+            }
+        };
+        List<Long> progress = new ArrayList<>();
+
+        transport.client(DashcamClient.Profile.V2_PRO)
+                .download(ITEM, output, (received, total) -> {
+                    assertEquals(content.length(), total);
+                    progress.add(received);
+                }, () -> false);
+
+        assertEquals(content, output.toString(StandardCharsets.UTF_8));
+        assertEquals(Long.valueOf(1024), progress.get(0));
+        assertEquals(Long.valueOf(content.length()), progress.get(progress.size() - 1));
+        assertTrue("Small socket reads should be combined before writing to disk", blockSizes.size() < 32);
     }
 
     @Test public void rejectsIgnoredRangeAndMismatchBeforeReadingTheResponseBody() throws Exception {
@@ -174,10 +200,11 @@ public final class DashcamTransportTest {
     }
 
     private static Response response(int status, long length, String etag, String range, String body) {
-        return new Response(status, length, etag, range, body, false);
+        return new Response(status, length, etag, range, body, false, Integer.MAX_VALUE);
     }
 
-    private record Response(int status, long length, String etag, String range, String body, boolean timesOut) { }
+    private record Response(int status, long length, String etag, String range, String body,
+                            boolean timesOut, int maxRead) { }
 
     private static final class Transport {
         final Deque<Response> replies;
@@ -237,7 +264,7 @@ public final class DashcamTransportTest {
                 }
 
                 @Override public int read(byte[] bytes, int offset, int count) throws IOException {
-                    return validateRead(body.read(bytes, offset, count));
+                    return validateRead(body.read(bytes, offset, Math.min(count, response.maxRead())));
                 }
 
                 private int validateRead(int count) throws IOException {

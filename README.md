@@ -1,47 +1,51 @@
 # Dashcam Connector
 
-Application Android libre pour accéder aux dashcams **Baseus VD1 Pro 4K**, **V2 Pro** et **V2 Mini** depuis le point d’accès Wi-Fi de la caméra. Le catalogue, le lecteur, les téléchargements et les réglages pris en charge fonctionnent en local, sans compte Baseus. Licence MIT. [Télécharger l’APK signé](https://github.com/garnajee/dashcam-connector/releases/latest)
+Dashcam Connector is an open-source Android app for **Baseus VD1 Pro 4K**, **V2 Pro**, and **V2 Mini** dashcams. It connects directly to the camera’s Wi-Fi access point for recordings, playback, downloads, and supported settings. The app uses no Baseus account, telemetry, or Internet service. The code is released under the MIT license. [Download the signed APK](https://github.com/garnajee/dashcam-connector/releases/latest)
 
-## Utilisation
+## Getting started
 
-1. Activez le Wi-Fi de la caméra. Dans l’application, ouvrez **Wi-Fi** puis **Choisir le réseau de la caméra dans Android**. Sur Android 13 ou plus récent, vous pouvez aussi saisir le SSID exact dans l’app.
-2. Rejoignez le réseau de la caméra et sélectionnez le modèle dans **Réglages**. L’app ne demande pas la localisation. La saisie du SSID dans l’app utilise l’autorisation Android **Appareils à proximité**.
-3. Ouvrez **Vue en direct** ou **Charger les fichiers**. Touchez une vidéo pour la visionner depuis la caméra ou la télécharger dans **Téléchargements / Dashcam Connector**.
+1. Turn on the camera’s Wi-Fi. In the app, open **Wi-Fi** and choose **Choose the camera network in Android**. On Android 13 or later, you can also enter the exact SSID in the app.
+2. Join the camera’s network and select its model in **Settings**. The app requires no location permission. Entering the SSID in the app uses Android’s **Nearby devices** permission.
+3. Open **Live view** or **Load recordings**. Tap a video to watch it from the camera or download it to **Downloads / Dashcam Connector**.
 
-Les trois profils proposent le catalogue filtrable, la lecture progressive, le téléchargement avec reprise conditionnelle, la capture photo et le changement de mot de passe Wi-Fi.
+All three profiles support a filterable catalogue, progressive playback, downloads with conditional resume, photo capture, and Wi-Fi password changes.
 
-| Modèle | Adresse automatique | Particularités |
+| Model | Automatic address | Model-specific features |
 | --- | --- | --- |
-| **VD1 Pro 4K** | Passerelle Wi-Fi, repli sur `192.168.1.254` | Avant/arrière, événements `Baseus/EMR`, direct RTSP et réglages annoncés par la caméra |
-| **V2 Pro** | `192.168.1.254` | Canaux annoncés par la caméra, direct RTSP et réglages annoncés |
-| **V2 Mini** | `192.168.1.1` | Catalogue paginé, direct par canal selon le micrologiciel |
+| **VD1 Pro 4K** | Wi-Fi gateway, with `192.168.1.254` as a fallback | Front and rear channels, `Baseus/EMR` events, live RTSP, and settings reported by the camera |
+| **V2 Pro** | `192.168.1.254` | Channels and settings reported by the camera, plus live RTSP |
+| **V2 Mini** | `192.168.1.1` | Paginated catalogue and per-channel live view where supported by the firmware |
 
-Pour une VD1 Pro 4K, choisissez son réseau Wi-Fi `VD1 Pro 4K-…`, puis le profil **Baseus VD1 Pro 4K**. La saisie du SSID dans l’app peut sélectionner ce profil automatiquement. [Guide VD1 Pro 4K](wiki/VD1-Pro-4K.md)
+For a VD1 Pro 4K, join its `VD1 Pro 4K-…` Wi-Fi network and select the **Baseus VD1 Pro 4K** profile. Entering the SSID in the app can select this profile automatically. [VD1 Pro 4K setup guide](wiki/VD1-Pro-4K.md)
 
-Le lecteur ouvre la vidéo sans attendre un téléchargement complet. Les déplacements dans la vidéo et la reprise d’un téléchargement dépendent des réponses HTTP du micrologiciel. Le débit et le délai d’affichage dépendent du Wi-Fi et du format des fichiers.
+The player opens the video while it loads. Seeking and download resume depend on the firmware’s HTTP responses. The Wi-Fi link and file format affect throughput and startup time.
 
-**Réglages** permet de choisir le modèle, de saisir une adresse et un port personnalisés et de régler le délai réseau. La langue du système est utilisée par défaut. Les locales `fr-FR` et `en-US` sont disponibles dans l’application et stockées en JSON. [Guide Wi-Fi et changement de mot de passe](wiki/Connexion-Wi-Fi.md) · [Fonctions et réglages](wiki/Fonctionnalites.md)
+In **Settings**, you can choose a model, enter a custom address and port, or set the network timeout. The app follows the system language by default. You can also choose French (France) or English (US) manually. English is the fallback for unsupported system languages. The app bundles both translations as JSON. [Camera Wi-Fi and password changes](wiki/Camera-Wi-Fi.md) · [Features and settings](wiki/Features.md)
 
-## Build et tests
+## Keep incident videos
 
-Android 10 ou plus récent pour installer l’application. Pour compiler, utilisez le JDK 25, le SDK Android 36 et les Build Tools 36.0.0.
+In the camera catalogue, tap **Select videos** or long-press a video, select one or more videos, and choose **Save to Incidents**. The app saves completed copies in its private storage on the phone, where the camera’s recording loop cannot overwrite them. Open **Incidents** to play or remove the saved copies offline. Saving a copy leaves the original on the camera intact. A firmware command to lock an existing clip has yet to be verified. [Incident copies and event recordings](wiki/Features.md#incidents-and-event-recordings)
+
+## Build and tests
+
+The app runs on Android 10 or later. It is built with native Android APIs and AndroidX Media3, and its Java source and bytecode targets are Java 17. Gradle runs on JDK 25 in CI. Use JDK 25, Android SDK 36, and Android Build Tools 36.0.0 to match that environment.
 
 ```bash
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-L’APK de développement est dans `app/build/outputs/apk/debug/`. GitHub Actions construit un APK lorsque le code, les ressources, les tests Android ou les fichiers de build changent. La branche principale produit une release si les secrets de signature sont configurés. [Build, signature et CI](wiki/Build-et-signature.md)
+The development APK is in `app/build/outputs/apk/debug/`. GitHub Actions builds an APK when the code, resources, Android tests, or configured build files change. The workflow builds a signed release on the main branch when the signing secrets are available. [Build, signing, and CI](wiki/Build-and-Signing.md)
 
-Les échanges ont été établis à partir d’une analyse statique et de réponses simulées. La connexion, la lecture et les commandes de réglage restent à valider sur caméra physique. [Wiki](wiki/Home.md) · [Diagnostic](wiki/Diagnostic.md)
+The camera protocols were traced by static analysis and tested against simulated responses. Wi-Fi connection, playback, and camera settings still need verification on physical cameras. [Wiki](wiki/Home.md) · [Troubleshooting](wiki/Troubleshooting.md)
 
-## CLI Python
+## Python CLI
 
-Le connecteur en ligne de commande reste disponible avec Python 3.10 ou plus récent sur un ordinateur connecté au Wi-Fi de la caméra.
+The command-line connector is available for Python 3.10 or later on a computer connected to the camera’s Wi-Fi.
 
 ```bash
 python3 -m dashcam_connector --profile v2-pro list
 python3 -m dashcam_connector --profile v2-mini stream --channel rear
-python3 -m dashcam_connector --profile v2-mini download 'SD/Event/exemple.MP4' ./enregistrement.mp4
+python3 -m dashcam_connector --profile v2-mini download 'SD/Event/example.MP4' ./recording.mp4
 ```
 
-Remplacez le chemin de l’exemple par celui renvoyé par `list`.
+Replace the sample path with a path returned by `list`.

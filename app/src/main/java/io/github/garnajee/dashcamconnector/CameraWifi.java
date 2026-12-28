@@ -19,8 +19,11 @@ import android.os.Looper;
 
 import java.net.Inet4Address;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Owns the camera request and observes Wi-Fi selected in system settings. */
@@ -34,8 +37,10 @@ final class CameraWifi {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final List<Runnable> listeners = new ArrayList<>();
     private final Set<Network> observedWifi = new HashSet<>();
+    private final Map<Network, String> observedGateways = new HashMap<>();
     private ConnectivityManager.NetworkCallback request;
     private Network cameraNetwork;
+    private String cameraGateway;
     private String ssid;
     private String state = "wifi_idle";
 
@@ -93,16 +98,27 @@ final class CameraWifi {
         request = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
-                if (request != this) return;
+                if (request != this || network.equals(cameraNetwork)) return;
                 cameraNetwork = network;
-                update("wifi_connected");
+                cameraGateway = null;
+                if (!state.equals("wifi_connecting")) update("wifi_connecting");
+            }
+
+            @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                if (request != this || !network.equals(cameraNetwork)) return;
+                // This snapshot follows onAvailable and already includes the current routes.
+                String gateway = ipv4Gateway(properties);
+                boolean changed = !Objects.equals(cameraGateway, gateway);
+                cameraGateway = gateway;
+                if (!state.equals("wifi_connected")) update("wifi_connected");
+                else if (changed) notifyListeners();
             }
 
             @Override
             public void onLost(Network network) {
                 if (request != this || !network.equals(cameraNetwork)) return;
-                observedWifi.remove(network);
-                cameraNetwork = null;
+                forgetCameraNetwork();
                 update("wifi_lost");
             }
 
@@ -110,7 +126,7 @@ final class CameraWifi {
             public void onUnavailable() {
                 if (request != this) return;
                 request = null;
-                cameraNetwork = null;
+                forgetCameraNetwork();
                 update("wifi_unavailable");
             }
         };
@@ -133,8 +149,7 @@ final class CameraWifi {
     private void releaseRequest() {
         ConnectivityManager.NetworkCallback previous = request;
         request = null;
-        if (cameraNetwork != null) observedWifi.remove(cameraNetwork);
-        cameraNetwork = null;
+        forgetCameraNetwork();
         if (previous != null) {
             try {
                 connectivity.unregisterNetworkCallback(previous);
@@ -142,6 +157,13 @@ final class CameraWifi {
                 // Android has already ended the request.
             }
         }
+    }
+
+    private void forgetCameraNetwork() {
+        observedWifi.remove(cameraNetwork);
+        observedGateways.remove(cameraNetwork);
+        cameraNetwork = null;
+        cameraGateway = null;
     }
 
     private void observeSystemWifi() {
@@ -153,11 +175,21 @@ final class CameraWifi {
             public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
                 boolean changed = isWifi(capabilities)
                         ? observedWifi.add(network) : observedWifi.remove(network);
+                if (!observedWifi.contains(network)) observedGateways.remove(network);
                 if (changed) notifyListeners();
             }
 
             @Override
+            public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
+                if (!observedWifi.contains(network)) return;
+                String gateway = ipv4Gateway(properties);
+                String previous = observedGateways.put(network, gateway);
+                if (ssid == null && !Objects.equals(previous, gateway)) notifyListeners();
+            }
+
+            @Override
             public void onLost(Network network) {
+                observedGateways.remove(network);
                 if (observedWifi.remove(network)) notifyListeners();
             }
         }, main);
@@ -165,7 +197,7 @@ final class CameraWifi {
 
     Network network() {
         // Keep an explicit camera selection exclusive until the user returns to system Wi-Fi.
-        if (ssid != null) return cameraNetwork;
+        if (ssid != null) return state.equals("wifi_connected") ? cameraNetwork : null;
         if (connectivity == null) return null;
         Network active = connectivity.getActiveNetwork();
         if (active != null && isWifi(connectivity.getNetworkCapabilities(active))) return active;
@@ -186,7 +218,12 @@ final class CameraWifi {
 
     String gateway(Network network) {
         if (connectivity == null || network == null) return null;
-        LinkProperties properties = connectivity.getLinkProperties(network);
+        if (network.equals(cameraNetwork)) return cameraGateway;
+        if (observedGateways.containsKey(network)) return observedGateways.get(network);
+        return ipv4Gateway(connectivity.getLinkProperties(network));
+    }
+
+    private static String ipv4Gateway(LinkProperties properties) {
         if (properties == null) return null;
         for (RouteInfo route : properties.getRoutes()) {
             if (route.isDefaultRoute() && route.getGateway() instanceof Inet4Address address && !address.isAnyLocalAddress()) {

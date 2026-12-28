@@ -59,6 +59,27 @@ public final class DashcamClientTest {
         assertEquals(Arrays.asList(PRO_CATALOG, PRO_LIVE, "/DCIM/V2%2001.MP4"), queries);
     }
 
+    @Test public void liveUrlStaysOnTheCameraHostAndAllowsASeparateMediaPort() throws Exception {
+        DashcamClient client = client(DashcamClient.Profile.V2_PRO);
+        String live = "<Function><Status>0</Status><MovieLiveViewLink>%s</MovieLiveViewLink></Function>";
+        String expected = "rtsp://192.168.9.4:8554/live/sub?channel=2";
+        serve(PRO_LIVE, String.format(live, expected));
+        assertEquals(expected, client.streamUrl(null).toASCIIString());
+
+        for (String invalid : List.of(
+                "rtsp://192.168.9.5/live",
+                "rtsp://192.168.9.4.example.invalid/live",
+                "rtsp://username:password@192.168.9.4/live",
+                "rtsp://192.168.9.4:/live",
+                "rtsp://192.168.9.4:65536/live",
+                "rtsp://192.168.9.4/live#fragment",
+                "http://192.168.9.4/live")) {
+            serve(PRO_LIVE, String.format(live, invalid));
+            assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class,
+                    () -> client.streamUrl(null)).code());
+        }
+    }
+
     @Test public void v2MiniPagesAndKeepsSingleUrlEncoding() throws Exception {
         serve(MINI_DIR + "0&count=20", "<Directory><amount>2</amount><file><name>/SD/Test%20x.mp4</name></file></Directory>");
         serve(MINI_DIR + "1&count=20", "<Directory><amount>2</amount><file><name>/SD/2.mp4</name></file></Directory>");

@@ -22,6 +22,7 @@ import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.datasource.FileDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
@@ -59,6 +60,7 @@ public final class LiveActivity extends Activity {
     private TextView durationLabel;
     private OkHttpClient http;
     private boolean recording;
+    private boolean local;
     private boolean scrubbing;
     private boolean wasPlaying = true;
     private long position;
@@ -81,6 +83,7 @@ public final class LiveActivity extends Activity {
         }
         String url = getIntent().getStringExtra(EXTRA_URL);
         if (url != null) source = Uri.parse(url);
+        local = recording && source != null && "file".equals(source.getScheme());
         network = playbackNetwork();
         getWindow().getDecorView().setSystemUiVisibility(0);
 
@@ -127,7 +130,7 @@ public final class LiveActivity extends Activity {
             }
         });
         retry = button("live_retry", () -> {
-            network = CameraWifi.get(this).network();
+            if (!local) network = CameraWifi.get(this).network();
             startPlayback();
         });
         Button close = button("live_close", this::finish);
@@ -175,7 +178,7 @@ public final class LiveActivity extends Activity {
     private void startPlayback() {
         release();
         String scheme = recording ? "http" : "rtsp";
-        if (source == null || !scheme.equalsIgnoreCase(source.getScheme()) || network == null) {
+        if (source == null || (!local && (!scheme.equalsIgnoreCase(source.getScheme()) || network == null))) {
             error();
             return;
         }
@@ -186,8 +189,9 @@ public final class LiveActivity extends Activity {
         retry.setVisibility(View.GONE);
         DefaultLoadControl buffers = new DefaultLoadControl.Builder()
                 .setBufferDurationsMs(recording ? 3000 : 1000, recording ? 12000 : 4000, 250, 750)
+                .setTargetBufferBytes((recording ? 24 : 16) * 1024 * 1024)
                 .build();
-        player = new ExoPlayer.Builder(this).setLoadControl(buffers).build();
+        player = new ExoPlayer.Builder(this).setLoadControl(buffers).setUsePlatformDiagnostics(false).build();
         surface.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
@@ -210,7 +214,10 @@ public final class LiveActivity extends Activity {
         });
         MediaItem item = MediaItem.fromUri(source);
         MediaSource media;
-        if (recording) {
+        if (local) {
+            media = new ProgressiveMediaSource.Factory(FileDataSource::new).createMediaSource(item);
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
+        } else if (recording) {
             long timeout = Math.max(1000, Math.min(60000, getIntent().getIntExtra(EXTRA_TIMEOUT, 10000)));
             http = new OkHttpClient.Builder()
                     .proxy(Proxy.NO_PROXY)

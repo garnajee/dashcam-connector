@@ -39,6 +39,7 @@ public final class DashcamClient {
     private static final String ONEED = "/cgi-bin/Config.cgi?";
     private static final String FIRMWARE = "Camera.menu.FWVersion";
     private static final int DOWNLOAD_BLOCK_BYTES = 128 * 1024;
+    private static final long DOWNLOAD_WRITE_INTERVAL_NANOS = 150_000_000L;
     private static final int MAX_DOWNLOAD_ATTEMPTS = 3;
     private static final Pattern STRONG_ETAG = Pattern.compile("\"[\\x21\\x23-\\x7E\\x80-\\xFF]*\"");
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)", Pattern.CASE_INSENSITIVE);
@@ -151,8 +152,9 @@ public final class DashcamClient {
         if (xml.status != null && !xml.status.equals("0")) throw new CameraException("camera_status");
         try {
             URI address = new URI(xml.live == null ? "" : xml.live);
-            if (!"rtsp".equalsIgnoreCase(address.getScheme()) || address.getHost() == null
-                    || address.getPort() == 0 || address.getPort() > 65535) {
+            if (!"rtsp".equalsIgnoreCase(address.getScheme()) || !origin.getHost().equalsIgnoreCase(address.getHost())
+                    || address.getRawUserInfo() != null || address.getRawFragment() != null
+                    || address.getRawAuthority().endsWith(":") || address.getPort() == 0 || address.getPort() > 65535) {
                 throw new CameraException("invalid_response");
             }
             return address;
@@ -380,23 +382,7 @@ public final class DashcamClient {
 
             long progressTotal = state.total >= 0 ? state.total : catalogSize;
             try (InputStream input = openBody(connection, state.received)) {
-                while (state.total < 0 || state.received < state.total) {
-                    checkDownloadCancellation(cancelled);
-                    int n;
-                    try {
-                        n = input.read(buffer);
-                    } catch (IOException error) {
-                        throw retryableNetworkFailure(error, state.received);
-                    }
-                    checkDownloadCancellation(cancelled);
-                    if (n == -1) break;
-                    if (state.total >= 0 && n > state.total - state.received) {
-                        throw new CameraException("incomplete_download");
-                    }
-                    output.write(buffer, 0, n);
-                    state.received += n;
-                    progress.onProgress(state.received, progressTotal);
-                }
+                copyMedia(input, output, progress, cancelled, buffer, state, progressTotal);
             }
             checkDownloadCancellation(cancelled);
             if (state.received == 0 || (state.total >= 0 && state.received != state.total)) {
@@ -405,6 +391,47 @@ public final class DashcamClient {
         } finally {
             connection.disconnect();
         }
+    }
+
+    private void copyMedia(InputStream input, OutputStream output, ProgressListener progress,
+                           BooleanSupplier cancelled, byte[] buffer, DownloadState state, long progressTotal)
+            throws IOException {
+        int buffered = 0;
+        long lastWrite = System.nanoTime();
+        while (state.total < 0 || state.received < state.total) {
+            checkDownloadCancellation(cancelled);
+            int n;
+            try {
+                n = input.read(buffer, buffered, buffer.length - buffered);
+            } catch (IOException error) {
+                checkDownloadCancellation(cancelled);
+                writeMediaBlock(output, progress, buffer, buffered, state, progressTotal);
+                throw retryableNetworkFailure(error, state.received);
+            }
+            checkDownloadCancellation(cancelled);
+            if (n < 0) {
+                writeMediaBlock(output, progress, buffer, buffered, state, progressTotal);
+                break;
+            }
+            buffered += n;
+            long remaining = state.total - state.received;
+            if (state.total >= 0 && buffered > remaining) throw new CameraException("incomplete_download");
+            long now = System.nanoTime();
+            if (state.received == 0 || buffered == buffer.length || buffered == remaining
+                    || now - lastWrite >= DOWNLOAD_WRITE_INTERVAL_NANOS) {
+                writeMediaBlock(output, progress, buffer, buffered, state, progressTotal);
+                buffered = 0;
+                lastWrite = now;
+            }
+        }
+    }
+
+    private static void writeMediaBlock(OutputStream output, ProgressListener progress, byte[] buffer,
+                                        int size, DownloadState state, long progressTotal) throws IOException {
+        if (size == 0) return;
+        output.write(buffer, 0, size);
+        state.received += size;
+        progress.onProgress(state.received, progressTotal);
     }
 
     private static InputStream openBody(HttpURLConnection connection, long received) throws RetryableDownload {

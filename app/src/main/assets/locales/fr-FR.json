@@ -119,5 +119,17 @@
   "wifi_password_changing": "Modification du mot de passe Wi-Fi…",
   "wifi_password_changed": "La caméra a confirmé le changement. Reconnectez-vous avec le nouveau mot de passe si le Wi-Fi redémarre.",
   "wifi_password_restart_unconfirmed": "La caméra a accepté le nouveau mot de passe, mais la reconnexion reste à confirmer. Vérifiez le Wi-Fi de la caméra.",
-  "wifi_password_change_unconfirmed": "L’accusé de réception est indisponible. Le changement a pu être appliqué. Vérifiez la connexion dans Android avant de renouveler la demande."
+  "wifi_password_change_unconfirmed": "L’accusé de réception est indisponible. Le changement a pu être appliqué. Vérifiez la connexion dans Android avant de renouveler la demande.",
+  "incidents": "Incidents",
+  "select_videos": "Sélectionner",
+  "exit_selection": "Fin de sélection",
+  "save_incidents": "Garder en incident (%d)",
+  "incidents_empty": "Aucun incident enregistré. Sélectionnez des vidéos dans le catalogue pour en garder une copie sur ce téléphone.",
+  "incidents_count": "%d sur ce téléphone",
+  "incidents_storage_error": "Impossible d’ouvrir ou de mettre à jour le dossier Incidents.",
+  "incident_on_phone": "Copie privée sur ce téléphone, lisible hors connexion.",
+  "delete_incident": "Supprimer la copie",
+  "incident_delete_confirm": "Supprimer cette copie du téléphone ?",
+  "incident_progress": "Copie de la vidéo %1$d/%2$d · %3$s",
+  "incidents_result": "%1$d enregistrée(s) sur ce téléphone · %2$d en échec."
 }

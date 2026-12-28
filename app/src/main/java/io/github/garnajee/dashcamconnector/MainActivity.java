@@ -29,6 +29,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -48,12 +49,16 @@ import java.net.Proxy;
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import io.github.garnajee.dashcamconnector.DashcamClient.CameraException;
 import io.github.garnajee.dashcamconnector.DashcamClient.CameraSetting;
@@ -62,6 +67,7 @@ import io.github.garnajee.dashcamconnector.DashcamClient.Kind;
 import io.github.garnajee.dashcamconnector.DashcamClient.Profile;
 import io.github.garnajee.dashcamconnector.DashcamClient.Recording;
 import io.github.garnajee.dashcamconnector.DashcamClient.WifiPasswordResult;
+import io.github.garnajee.dashcamconnector.IncidentStore.Clip;
 
 public final class MainActivity extends Activity {
     private static final int NAVY = 0xff101c31;
@@ -72,10 +78,15 @@ public final class MainActivity extends Activity {
     private static final int ON_NAVY = 0xffdeebff;
     private static final int PERMISSION_WIFI = 40;
     private static final String[] LANGUAGES = {Strings.SYSTEM, Strings.FRENCH, Strings.ENGLISH};
+    private static IncidentStore incidentStore;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Runnable wifiListener = this::networkChanged;
     private List<Recording> recordings = Collections.emptyList();
+    private List<Clip> incidents = Collections.emptyList();
+    private final Set<Recording> selected = new LinkedHashSet<>();
+    private boolean selecting;
+    private boolean showingIncidents;
     private SharedPreferences settings;
     private CameraWifi wifi;
     private Strings strings;
@@ -88,6 +99,8 @@ public final class MainActivity extends Activity {
     private String language;
     private int timeout;
     private String priorWifiState;
+    private Network priorNetwork;
+    private String priorAddress;
     private Runnable permissionAction;
     private AtomicBoolean cancellation;
     private boolean busy;
@@ -102,6 +115,12 @@ public final class MainActivity extends Activity {
     private Button refresh;
     private Button filters;
     private Button cancel;
+    private Button cameraTab;
+    private Button incidentsTab;
+    private Button selectVideos;
+    private Button saveIncidents;
+    private LinearLayout cameraActions;
+    private LinearLayout catalogHeader;
     private ProgressBar progress;
     private ListView list;
     private RecordingsAdapter adapter;
@@ -109,6 +128,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         settings = getSharedPreferences("dashcam", MODE_PRIVATE);
+        if (incidentStore == null) incidentStore = new IncidentStore(getNoBackupFilesDir().toPath().resolve("incidents"));
         wifi = CameraWifi.get(this);
         readPreferences();
         strings = new Strings(this, language);
@@ -203,25 +223,44 @@ public final class MainActivity extends Activity {
         wifiCard.addView(wifiMenu);
         page.addView(wifiCard, spaced(12, 12, 12, 0));
 
-        LinearLayout actions = row();
+        cameraActions = row();
         live = button("open_live", BLUE, Color.WHITE, this::openLive);
-        actions.addView(live, new LinearLayout.LayoutParams(0, -2, 1));
+        cameraActions.addView(live, new LinearLayout.LayoutParams(0, -2, 1));
         capture = button("capture", 0xffdce9fc, BLUE, this::capturePhoto);
         LinearLayout.LayoutParams captureParams = new LinearLayout.LayoutParams(0, -2, 1);
         captureParams.leftMargin = dp(8);
-        actions.addView(capture, captureParams);
+        cameraActions.addView(capture, captureParams);
         refresh = button("refresh", 0xffdce9fc, BLUE, this::loadCatalog);
         LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, -2, 1);
         refreshParams.leftMargin = dp(8);
-        actions.addView(refresh, refreshParams);
-        page.addView(actions, spaced(12, 8, 12, 0));
+        cameraActions.addView(refresh, refreshParams);
+        page.addView(cameraActions, spaced(12, 8, 12, 0));
 
-        LinearLayout catalogHeader = row();
-        TextView catalogTitle = label(strings.text("catalog"), 19, INK, true);
-        catalogTitle.setAccessibilityHeading(true);
-        catalogHeader.addView(catalogTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout tabs = row();
+        cameraTab = button("catalog", 0xffdce9fc, BLUE, () -> switchCatalogue(false));
+        incidentsTab = button("incidents", 0xffdce9fc, BLUE, () -> switchCatalogue(true));
+        tabs.addView(cameraTab, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams secondTab = new LinearLayout.LayoutParams(0, -2, 1);
+        secondTab.leftMargin = dp(8);
+        tabs.addView(incidentsTab, secondTab);
+        page.addView(tabs, spaced(12, 8, 12, 0));
+
+        catalogHeader = row();
+        selectVideos = button("select_videos", 0xffdce9fc, BLUE, () -> {
+            selecting = !selecting;
+            selected.clear();
+            adapter.notifyDataSetChanged();
+            updateControls();
+        });
+        catalogHeader.addView(selectVideos, new LinearLayout.LayoutParams(0, -2, 1));
+        saveIncidents = button("save_incidents", BLUE, Color.WHITE, this::saveSelectedIncidents);
+        LinearLayout.LayoutParams catalogButton = new LinearLayout.LayoutParams(0, -2, 1);
+        catalogButton.leftMargin = dp(8);
+        catalogHeader.addView(saveIncidents, catalogButton);
         filters = button("filters", 0xffdce9fc, BLUE, this::showFilters);
-        catalogHeader.addView(filters);
+        LinearLayout.LayoutParams filterButton = new LinearLayout.LayoutParams(0, -2, 1);
+        filterButton.leftMargin = dp(8);
+        catalogHeader.addView(filters, filterButton);
         page.addView(catalogHeader, spaced(14, 6, 12, 0));
 
         LinearLayout statusRow = row();
@@ -248,7 +287,16 @@ public final class MainActivity extends Activity {
         adapter = new RecordingsAdapter();
         list.setAdapter(adapter);
         list.setOnItemClickListener((parent, view, position, id) -> {
-            if (!busy) showRecording(recordings.get(position));
+            if (busy) return;
+            if (showingIncidents) showIncident(incidents.get(position));
+            else if (selecting) toggleRecording(recordings.get(position));
+            else showRecording(recordings.get(position));
+        });
+        list.setOnItemLongClickListener((parent, view, position, id) -> {
+            if (busy || showingIncidents || !isVideo(recordings.get(position))) return false;
+            selecting = true;
+            toggleRecording(recordings.get(position));
+            return true;
         });
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
@@ -259,18 +307,24 @@ public final class MainActivity extends Activity {
     private void networkChanged() {
         String state = wifi.stateKey();
         String networkName = wifi.ssid();
+        Network network = wifi.network();
+        String address = addressFor(network);
         if (state.equals("wifi_connected") && networkName != null) {
             wifiLabel.setText(strings.text("wifi_named", networkName));
             if (!state.equals(priorWifiState)) settings.edit().putString("last_ssid", networkName).apply();
-        } else if (state.equals("wifi_idle") && wifi.network() != null) {
+        } else if (state.equals("wifi_idle") && network != null) {
             wifiLabel.setText(strings.text("wifi_system_ready"));
         } else {
             wifiLabel.setText(strings.text(state));
         }
-        boolean justConnected = state.equals("wifi_connected") && !state.equals(priorWifiState);
+        boolean sourceChanged = !Objects.equals(priorNetwork, network) || !address.equals(priorAddress);
+        boolean justConnected = state.equals("wifi_connected") && (sourceChanged || !state.equals(priorWifiState));
+        priorNetwork = network;
+        priorAddress = address;
         priorWifiState = state;
-        profileLabel.setText(strings.text("profile_and_host", profileName(profile), shownHost()));
-        if (justConnected && !busy) loadCatalog();
+        if (sourceChanged) resetCatalog();
+        updateControls();
+        if (justConnected && !busy && !showingIncidents) loadCatalog();
     }
 
     private void updateControls() {
@@ -279,14 +333,26 @@ public final class MainActivity extends Activity {
         wifiMenu.setEnabled(!busy);
         live.setEnabled(!busy);
         capture.setEnabled(!busy);
-        refresh.setEnabled(!busy);
+        refresh.setEnabled(!busy && !selecting);
+        cameraActions.setVisibility(showingIncidents ? View.GONE : View.VISIBLE);
+        catalogHeader.setVisibility(showingIncidents ? View.GONE : View.VISIBLE);
+        cameraTab.setSelected(!showingIncidents);
+        incidentsTab.setSelected(showingIncidents);
+        cameraTab.setEnabled(!busy && showingIncidents);
+        incidentsTab.setEnabled(!busy && !showingIncidents);
+        selectVideos.setEnabled(!busy && !recordings.isEmpty());
+        selectVideos.setText(strings.text(selecting ? "exit_selection" : "select_videos"));
+        saveIncidents.setVisibility(selecting ? View.VISIBLE : View.GONE);
+        saveIncidents.setEnabled(!busy && !selected.isEmpty());
+        saveIncidents.setText(strings.text("save_incidents", selected.size()));
+        filters.setVisibility(selecting ? View.GONE : View.VISIBLE);
         filters.setEnabled(!busy);
         Channel selected = catalogueChannel();
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
         filters.setText(strings.text("catalog_filter_summary", channelName(selected), kindName(category)));
         list.setEnabled(!busy);
         cancel.setVisibility(busy && allowCancellation ? View.VISIBLE : View.GONE);
-        cancel.setEnabled(busy && allowCancellation);
+        cancel.setEnabled(busy && allowCancellation && cancellation != null && !cancellation.get());
         progress.setVisibility(busy ? View.VISIBLE : View.GONE);
     }
 
@@ -573,19 +639,28 @@ public final class MainActivity extends Activity {
 
     private void resetCatalog() {
         recordings = Collections.emptyList();
+        selecting = false;
+        selected.clear();
         adapter.notifyDataSetChanged();
-        listStatus.setText(strings.text("catalog_hint"));
+        if (!showingIncidents && !busy) listStatus.setText(strings.text("catalog_hint"));
     }
 
     private void loadCatalog() {
         Channel selected = catalogueChannel();
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
+        String address = shownHost();
         work("loading", (client, network, cancelled) -> {
             List<Recording> result = client.listRecordings(selected, category);
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
+                if (!Objects.equals(network, wifi.network()) || !address.equals(shownHost())) {
+                    resetCatalog();
+                    updateControls();
+                    return;
+                }
                 recordings = result;
                 adapter.notifyDataSetChanged();
+                updateControls();
                 list.setSelection(0);
                 listStatus.setText(result.isEmpty() ? strings.text("catalog_empty") : strings.text("catalog_count", result.size()));
             };
@@ -606,7 +681,7 @@ public final class MainActivity extends Activity {
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("live_ready"));
-                openPlayer(address, network, null);
+                openPlayer(address.toASCIIString(), network, null);
             };
         });
     }
@@ -635,6 +710,93 @@ public final class MainActivity extends Activity {
         menu.show();
     }
 
+    private void toggleRecording(Recording item) {
+        if (!isVideo(item)) return;
+        if (!selected.add(item)) selected.remove(item);
+        adapter.notifyDataSetChanged();
+        updateControls();
+    }
+
+    private void switchCatalogue(boolean toIncidents) {
+        if (busy) return;
+        showingIncidents = toIncidents;
+        selecting = false;
+        selected.clear();
+        adapter.notifyDataSetChanged();
+        list.setSelection(0);
+        updateControls();
+        if (toIncidents) {
+            runWork("loading", false, "incidents_storage_error", cancelled -> loadIncidents());
+        } else {
+            listStatus.setText(recordings.isEmpty() ? strings.text("catalog_hint")
+                    : strings.text("catalog_count", recordings.size()));
+        }
+    }
+
+    private Runnable loadIncidents() throws IOException {
+        List<Clip> result = incidentStore.list();
+        return () -> {
+            incidents = result;
+            adapter.notifyDataSetChanged();
+            listStatus.setText(result.isEmpty() ? strings.text("incidents_empty")
+                    : strings.text("incidents_count", result.size()));
+        };
+    }
+
+    private void showIncident(Clip clip) {
+        new AlertDialog.Builder(this).setTitle(clip.name())
+                .setMessage(strings.text("incident_on_phone"))
+                .setNegativeButton(strings.text("cancel"), null)
+                .setNeutralButton(strings.text("delete_incident"), (dialog, which) -> confirmDeleteIncident(clip))
+                .setPositiveButton(strings.text("watch_recording"),
+                        (dialog, which) -> openPlayer(Uri.fromFile(clip.path().toFile()).toString(), null, clip.name()))
+                .show();
+    }
+
+    private void confirmDeleteIncident(Clip clip) {
+        new AlertDialog.Builder(this).setTitle(clip.name())
+                .setMessage(strings.text("incident_delete_confirm"))
+                .setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("delete_incident"), (dialog, which) ->
+                        runWork("loading", false, "incidents_storage_error", cancelled -> {
+                            incidentStore.delete(clip);
+                            return loadIncidents();
+                        }))
+                .show();
+    }
+
+    private void saveSelectedIncidents() {
+        List<Recording> batch = List.copyOf(selected);
+        if (batch.isEmpty()) return;
+        work("download_start", (client, network, cancelled) -> {
+            List<Recording> saved = new ArrayList<>();
+            int failed = 0;
+            for (int i = 0; i < batch.size() && !cancelled.get(); i++) {
+                Recording item = batch.get(i);
+                int current = i + 1;
+                var report = transferProgress(cancelled,
+                        received -> strings.text("incident_progress", current, batch.size(), received));
+                try {
+                    incidentStore.save(item.name(), item.sizeBytes(),
+                            output -> client.download(item, output, report, cancelled::get), cancelled::get);
+                    saved.add(item);
+                } catch (IOException exception) {
+                    if (!cancelled.get()) failed++;
+                }
+            }
+            int failures = failed;
+            return () -> {
+                selected.removeAll(saved);
+                if (selected.isEmpty()) selecting = false;
+                adapter.notifyDataSetChanged();
+                updateControls();
+                String result = strings.text("incidents_result", saved.size(), failures);
+                if (cancelled.get()) result += " " + strings.text("cancelled");
+                listStatus.setText(result);
+            };
+        });
+    }
+
     private static boolean isVideo(Recording item) {
         String name = item.path().toLowerCase(Locale.ROOT);
         int dot = name.lastIndexOf('.');
@@ -649,14 +811,14 @@ public final class MainActivity extends Activity {
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("catalog_count", recordings.size()));
-                openPlayer(address, network, item.name());
+                openPlayer(address.toASCIIString(), network, item.name());
             };
         });
     }
 
-    private void openPlayer(URI address, Network network, String title) {
+    private void openPlayer(String address, Network network, String title) {
         Intent player = new Intent(this, LiveActivity.class)
-                .putExtra(LiveActivity.EXTRA_URL, address.toASCIIString())
+                .putExtra(LiveActivity.EXTRA_URL, address)
                 .putExtra(LiveActivity.EXTRA_LANGUAGE, language)
                 .putExtra(LiveActivity.EXTRA_NETWORK, network)
                 .putExtra(LiveActivity.EXTRA_TIMEOUT, timeout * 1000);
@@ -682,21 +844,11 @@ public final class MainActivity extends Activity {
             Uri destination = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
             if (destination == null) throw new IOException("No download destination");
             boolean complete = false;
-            long[] lastProgress = {0};
             try {
                 try (OutputStream output = resolver.openOutputStream(destination, "w")) {
                     if (output == null) throw new IOException("Destination cannot be opened");
-                    client.download(item, output, (received, total) -> {
-                        long now = SystemClock.elapsedRealtime();
-                        if (now - lastProgress[0] < 150 && received != total) return;
-                        lastProgress[0] = now;
-                        runOnUiThread(() -> {
-                            if (isDestroyed() || cancellation != cancelled || cancelled.get()) return;
-                            progress.setIndeterminate(total <= 0);
-                            if (total > 0) progress.setProgress((int) Math.min(100, received * 100.0 / total));
-                            listStatus.setText(strings.text("download_progress", readableSize(received)));
-                        });
-                    }, cancelled::get);
+                    client.download(item, output, transferProgress(cancelled,
+                            received -> strings.text("download_progress", received)), cancelled::get);
                 }
                 if (cancelled.get()) throw new InterruptedIOException();
                 ContentValues publish = new ContentValues();
@@ -716,6 +868,24 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private DashcamClient.ProgressListener transferProgress(AtomicBoolean token, Function<String, String> format) {
+        return new DashcamClient.ProgressListener() {
+            private long lastUpdate;
+
+            @Override public void onProgress(long received, long total) {
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastUpdate < 150 && received != total) return;
+                lastUpdate = now;
+                runOnUiThread(() -> {
+                    if (isDestroyed() || cancellation != token || token.get()) return;
+                    progress.setIndeterminate(total <= 0);
+                    if (total > 0) progress.setProgress((int) Math.min(100, received * 100.0 / total));
+                    listStatus.setText(format.apply(readableSize(received)));
+                });
+            }
+        };
+    }
+
     private void openDownload(Uri destination, String mime) {
         try {
             startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(destination, mime)
@@ -727,6 +897,10 @@ public final class MainActivity extends Activity {
 
     private interface Work {
         Runnable perform(DashcamClient client, Network network, AtomicBoolean cancelled) throws IOException;
+    }
+
+    private interface BackgroundWork {
+        Runnable perform(AtomicBoolean cancelled) throws IOException;
     }
 
     private void work(String status, Work action) {
@@ -749,6 +923,15 @@ public final class MainActivity extends Activity {
             message(exception.code());
             return;
         }
+        runWork(status, cancellable, "network_error", token, cancelled -> action.perform(client, network, cancelled));
+    }
+
+    private void runWork(String status, boolean cancellable, String ioError, BackgroundWork action) {
+        runWork(status, cancellable, ioError, new AtomicBoolean(), action);
+    }
+
+    private void runWork(String status, boolean cancellable, String ioError, AtomicBoolean token, BackgroundWork action) {
+        if (busy) return;
         cancellation = token;
         busy = true;
         allowCancellation = cancellable;
@@ -758,11 +941,11 @@ public final class MainActivity extends Activity {
         io.execute(() -> {
             Runnable completion;
             try {
-                completion = action.perform(client, network, token);
+                completion = action.perform(token);
             } catch (CameraException exception) {
                 completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : exception.code()));
             } catch (IOException | SecurityException exception) {
-                completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : "network_error"));
+                completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : ioError));
             }
             Runnable outcome = completion;
             runOnUiThread(() -> {
@@ -776,39 +959,63 @@ public final class MainActivity extends Activity {
     }
 
     private final class RecordingsAdapter extends BaseAdapter {
-        @Override public int getCount() { return recordings.size(); }
-        @Override public Recording getItem(int position) { return recordings.get(position); }
+        @Override public int getCount() { return showingIncidents ? incidents.size() : recordings.size(); }
+        @Override public Object getItem(int position) {
+            return showingIncidents ? incidents.get(position) : recordings.get(position);
+        }
         @Override public long getItemId(int position) { return position; }
         @Override public View getView(int position, View recycled, ViewGroup parent) {
-            Recording item = getItem(position);
             FrameLayout outer;
             TextView title;
             TextView details;
+            CheckBox checked;
             if (recycled instanceof FrameLayout frame) {
                 outer = frame;
-                TextView[] views = (TextView[]) frame.getTag();
-                title = views[0];
-                details = views[1];
+                RowViews views = (RowViews) frame.getTag();
+                title = views.title();
+                details = views.details();
+                checked = views.checked();
             } else {
                 outer = new FrameLayout(MainActivity.this);
                 outer.setPadding(0, 0, 0, dp(6));
-                LinearLayout card = column();
+                LinearLayout card = row();
                 card.setPadding(dp(12), dp(10), dp(12), dp(10));
                 card.setBackground(rounded(Color.WHITE, 12));
+                checked = new CheckBox(MainActivity.this);
+                checked.setClickable(false);
+                checked.setFocusable(false);
+                checked.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                card.addView(checked);
+                LinearLayout text = column();
                 title = label("", 15, INK, true);
                 details = label("", 12, MUTED, false);
-                card.addView(title);
-                card.addView(details);
+                text.addView(title);
+                text.addView(details);
+                card.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
                 outer.addView(card);
-                outer.setTag(new TextView[]{title, details});
+                outer.setTag(new RowViews(title, details, checked));
             }
-            title.setText(item.name());
-            String description = item.time().isEmpty() ? item.path() : item.time();
-            if (item.sizeBytes() >= 0) description += " · " + readableSize(item.sizeBytes());
-            details.setText(description);
+            if (showingIncidents) {
+                Clip clip = incidents.get(position);
+                checked.setVisibility(View.GONE);
+                outer.setSelected(false);
+                title.setText(clip.name());
+                details.setText(readableSize(clip.size()));
+            } else {
+                Recording item = recordings.get(position);
+                checked.setVisibility(selecting && isVideo(item) ? View.VISIBLE : View.GONE);
+                checked.setChecked(selected.contains(item));
+                outer.setSelected(checked.isChecked());
+                title.setText(item.name());
+                String description = item.time().isEmpty() ? item.path() : item.time();
+                if (item.sizeBytes() >= 0) description += " · " + readableSize(item.sizeBytes());
+                details.setText(description);
+            }
             return outer;
         }
     }
+
+    private record RowViews(TextView title, TextView details, CheckBox checked) {}
 
     private String readableSize(long size) {
         if (size >= 1024 * 1024) return strings.text("size_mib", size / (1024.0 * 1024));

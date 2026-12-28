@@ -1,16 +1,16 @@
 # Baseus VD1 Pro 4K
 
-Le profil **Baseus VD1 Pro 4K** correspond à la PrimeTrip VD1 Pro, référence C01198. La caméra diffuse un point d’accès Wi-Fi 5 GHz. [Guide constructeur](https://security.baseus.com/en-eu/blogs/content/baseus-primetrip-vd1-pro-guide-to-connectivity) · [Manuel C01198](https://fccid.io/2A482C01198/User-Manual/User-manual-3-8586819)
+The **Baseus VD1 Pro 4K** profile is for the PrimeTrip VD1 Pro, model C01198. The camera broadcasts a 5 GHz Wi-Fi access point. [Baseus connection guide](https://security.baseus.com/en-eu/blogs/content/baseus-primetrip-vd1-pro-guide-to-connectivity) · [C01198 manual](https://fccid.io/2A482C01198/User-Manual/User-manual-3-8586819)
 
-1. Alimentez la caméra et activez son point d’accès.
-2. Dans **Wi-Fi**, choisissez son réseau `VD1 Pro 4K-…` dans Android. Sur Android 13 ou plus récent, vous pouvez également saisir le SSID exact dans l’application.
-3. Sélectionnez **Baseus VD1 Pro 4K** dans **Réglages → Réglages de l’application**. L’adresse automatique suit la passerelle du Wi-Fi de la caméra. Une adresse personnalisée reste possible.
-4. Utilisez **Charger les fichiers** pour ouvrir, visionner ou télécharger un clip. Utilisez **Vue en direct** pour le flux en cours et **Photo** pour une capture sur la caméra.
+1. Power on the camera and enable its access point.
+2. In **Wi-Fi**, select its `VD1 Pro 4K-…` network in Android. On Android 13 or later, you can also enter the exact SSID in the app.
+3. Select **Baseus VD1 Pro 4K** under **Settings → App settings**. The automatic address uses the camera Wi-Fi gateway. You can also enter a custom address.
+4. Use **Load recordings** to find, watch, or download a clip. Use **Live view** to open the current stream or **Photo** to take a snapshot on the camera.
 
-Le profil sépare les canaux avant et arrière. En choisissant le filtre **Événement**, le catalogue affiche les fichiers du dossier `Baseus/EMR`. Le manuel de la VD1 Pro décrit un déclenchement d’urgence par la commande vocale de verrouillage. Le verrouillage depuis l’app d’une vidéo ancienne n’a pas été établi. [Manuel de la VD1 Pro, commandes et vidéos d’urgence](https://device.report/manual/19254993)
+The profile separates the front and rear channels. When you select the **Event** filter, the catalogue shows files in `Baseus/EMR`. The VD1 Pro manual describes a voice command that triggers emergency recording. A Wi-Fi command to lock a clip that was already recorded has yet to be verified. You can download a copy to the phone, or save it privately in **Incidents**. [VD1 Pro manual, controls and emergency recordings](https://device.report/manual/19254993) · [Incidents](Features.md#incidents-and-event-recordings)
 
-Les réglages de résolution, durée des clips et microphone sont affichés lorsqu’ils sont annoncés. Le changement de mot de passe s’effectue dans **Réglages → Changer le mot de passe Wi-Fi**. Après confirmation, reconnectez le téléphone si la caméra redémarre le réseau. [Guide Wi-Fi](Connexion-Wi-Fi.md)
+The app shows video resolution, clip length, and microphone settings when the camera reports them. Change the password in **Settings → Change Wi-Fi password**. After confirming, reconnect the phone if the camera restarts its network. [Camera Wi-Fi guide](Camera-Wi-Fi.md)
 
-L’implémentation repose sur les échanges HTTP et RTSP observés dans le SDK CarRecord de l’application Baseus 2.19.0. Les tests simulent ses réponses. La vitesse des transferts, la vidéo en direct et le changement de mot de passe restent à valider sur une VD1 Pro physique.
+The implementation follows the HTTP and RTSP traffic paths observed in the CarRecord SDK of the Baseus 2.19.0 app. Tests simulate the SDK’s responses. Transfer speed, live playback, and password changes still need verification on a physical VD1 Pro.
 
-[Accueil](Home.md) · [Dépannage](Diagnostic.md)
+[Home](Home.md) · [Troubleshooting](Troubleshooting.md)

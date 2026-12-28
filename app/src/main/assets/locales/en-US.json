@@ -119,5 +119,17 @@
   "wifi_password_changing": "Changing the Wi-Fi password…",
   "wifi_password_changed": "The camera confirmed the change. Rejoin its network with the new password if Wi-Fi restarts.",
   "wifi_password_restart_unconfirmed": "The camera accepted the password. Reconnection is pending. Check the camera Wi-Fi.",
-  "wifi_password_change_unconfirmed": "The camera did not confirm the change. It may have applied the password. Check the connection in Android before trying again."
+  "wifi_password_change_unconfirmed": "The camera did not confirm the change. It may have applied the password. Check the connection in Android before trying again.",
+  "incidents": "Incidents",
+  "select_videos": "Select videos",
+  "exit_selection": "End selection",
+  "save_incidents": "Save to Incidents (%d)",
+  "incidents_empty": "No incidents saved. Select videos in the camera catalogue to keep copies on this phone.",
+  "incidents_count": "%d saved on this phone",
+  "incidents_storage_error": "The Incidents folder could not be opened or updated.",
+  "incident_on_phone": "Private copy on this phone. You can watch it offline.",
+  "delete_incident": "Delete copy",
+  "incident_delete_confirm": "Delete this copy from the phone?",
+  "incident_progress": "Saving video %1$d/%2$d · %3$s",
+  "incidents_result": "%1$d saved on this phone · %2$d failed."
 }

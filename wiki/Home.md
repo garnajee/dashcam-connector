@@ -1,11 +1,12 @@
 # Dashcam Connector
 
-Dashcam Connector relie un téléphone Android au point d’accès Wi-Fi local d’une Baseus VD1 Pro 4K, V2 Pro ou V2 Mini sans compte Baseus ni autorisation de localisation. L’application permet de regarder le direct, de visionner les enregistrements à distance, de les télécharger et de configurer le mot de passe Wi-Fi de la caméra.
+Dashcam Connector connects an Android phone to the local Wi-Fi access point of a Baseus VD1 Pro 4K, V2 Pro, or V2 Mini. It can show the live stream, play and download recordings, and change the camera’s Wi-Fi password. It uses no Baseus account, location access, telemetry, or Internet service.
 
-- [Configurer une VD1 Pro 4K](VD1-Pro-4K.md)
-- [Trouver la caméra et rejoindre son Wi-Fi](Connexion-Wi-Fi.md)
-- [Direct, catalogue, export et réglages](Fonctionnalites.md)
-- [Compiler, signer et automatiser les APK](Build-et-signature.md)
-- [Diagnostic par symptôme](Diagnostic.md)
+- [Set up a VD1 Pro 4K](VD1-Pro-4K.md)
+- [Find the camera and join its Wi-Fi](Camera-Wi-Fi.md)
+- [Live view, catalogue, downloads, and settings](Features.md)
+- [Save copies for offline playback in Incidents](Features.md#incidents-and-event-recordings)
+- [Build, sign, and automate APKs](Build-and-Signing.md)
+- [Troubleshoot by symptom](Troubleshooting.md)
 
-Le dépôt principal contient également un connecteur Python de lecture et le journal technique de l’analyse. [Dépôt GitHub](https://github.com/garnajee/dashcam-connector)
+The main repository also contains a read-only Python connector. [GitHub repository](https://github.com/garnajee/dashcam-connector)
