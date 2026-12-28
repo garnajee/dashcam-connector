@@ -44,9 +44,18 @@ public final class DashcamClient {
     private static final Pattern CONTENT_RANGE = Pattern.compile("bytes ([0-9]+)-([0-9]+)/([0-9]+)", Pattern.CASE_INSENSITIVE);
 
     public enum Profile {
-        V2_PRO("192.168.1.254"), V2_MINI("192.168.1.1");
+        V2_PRO("192.168.1.254"), V2_MINI("192.168.1.1"), VD1_PRO_4K("192.168.1.254");
         public final String defaultHost;
         Profile(String host) { defaultHost = host; }
+        boolean hasCameraSettings() { return this != V2_MINI; }
+
+        static Profile suggestedForSsid(String ssid, Profile fallback) {
+            String name = ssid.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "");
+            if (name.startsWith("vd1pro4k") || name.startsWith("baseusvd1pro4k")) return VD1_PRO_4K;
+            if (name.contains("v2mini")) return V2_MINI;
+            if (name.contains("v2pro")) return V2_PRO;
+            return fallback;
+        }
     }
 
     public enum Channel { FRONT, REAR, CABIN }
@@ -130,6 +139,14 @@ public final class DashcamClient {
                 throw new CameraException("invalid_response", exception);
             }
         }
+        if (profile == Profile.VD1_PRO_4K) {
+            try {
+                proWrite("/?custom=1&cmd=2015&par=1");
+            } catch (CameraException exception) {
+                // A firmware can already have an active stream and decline another enable request.
+                if (!exception.code().equals("camera_status")) throw exception;
+            }
+        }
         Catalog xml = xml("/?custom=1&cmd=2019", XmlMode.CONTROL);
         if (xml.status != null && !xml.status.equals("0")) throw new CameraException("camera_status");
         try {
@@ -174,7 +191,7 @@ public final class DashcamClient {
     }
 
     public void capturePhoto() throws IOException {
-        if (profile == Profile.V2_PRO) {
+        if (profile != Profile.V2_MINI) {
             proWrite("/?custom=1&cmd=2017");
         } else {
             miniWrite(ONEED + "action=set&property=Video&value=capture");
@@ -192,12 +209,12 @@ public final class DashcamClient {
     }
 
     public Map<CameraSetting, Integer> cameraSettings() throws IOException {
-        if (profile != Profile.V2_PRO) throw new CameraException("unsupported_camera_setting");
+        if (!profile.hasCameraSettings()) throw new CameraException("unsupported_camera_setting");
         return xml("/?custom=1&cmd=3014", XmlMode.SETTINGS).settings;
     }
 
     public void setCameraSetting(CameraSetting setting, int value) throws IOException {
-        if (profile != Profile.V2_PRO || value < 0 || value > setting.maximum) {
+        if (!profile.hasCameraSettings() || value < 0 || value > setting.maximum) {
             throw new CameraException("unsupported_camera_setting");
         }
         proWrite("/?custom=1&cmd=" + setting.command + "&par=" + value);
@@ -211,7 +228,7 @@ public final class DashcamClient {
         if (!validWifiPassword(password)) throw new CameraException("wifi_password_rules");
 
         try {
-            if (profile == Profile.V2_PRO) proWrite("/?custom=1&cmd=3004&str=" + password);
+            if (profile != Profile.V2_MINI) proWrite("/?custom=1&cmd=3004&str=" + password);
             else miniWrite(ONEED + "action=set&property=Net.WIFI_AP.CryptoKey&value=" + password);
         } catch (CameraException exception) {
             if (exception.code().equals("camera_status")) throw exception;
@@ -219,6 +236,9 @@ public final class DashcamClient {
         } catch (IOException exception) {
             return WifiPasswordResult.CHANGE_UNCONFIRMED;
         }
+
+        // The VD1's SDK waits for its own Wi-Fi restart after 3004 when the firmware performs one.
+        if (profile == Profile.VD1_PRO_4K) return WifiPasswordResult.ACKNOWLEDGED;
 
         try {
             if (profile == Profile.V2_PRO) {
@@ -235,8 +255,9 @@ public final class DashcamClient {
 
     public List<Recording> listRecordings(Channel channel, Kind kind) throws IOException {
         Map<String, Recording> entries = new LinkedHashMap<>();
-        if (profile == Profile.V2_PRO) {
-            for (Recording item : xml("/?custom=1&cmd=3015", XmlMode.PRO).recordings) {
+        if (profile != Profile.V2_MINI) {
+            XmlMode catalogue = profile == Profile.VD1_PRO_4K ? XmlMode.VD1 : XmlMode.PRO;
+            for (Recording item : xml("/?custom=1&cmd=3015", catalogue).recordings) {
                 if ((channel == null || item.channel() == channel) && (kind == null || item.kind() == kind)) {
                     entries.putIfAbsent(item.path(), item);
                 }
@@ -545,7 +566,7 @@ public final class DashcamClient {
         }
     }
 
-    private enum XmlMode { CONTROL, PRO, MINI, SETTINGS }
+    private enum XmlMode { CONTROL, PRO, VD1, MINI, SETTINGS }
 
     private static final class Catalog extends DefaultHandler2 {
         final XmlMode mode;
@@ -592,7 +613,7 @@ public final class DashcamClient {
             boolean field = switch (mode) {
                 case CONTROL -> depth == 1 || local.equals("Status") || local.equals("MovieLiveViewLink")
                         || local.toLowerCase(Locale.ROOT).endsWith("fwversion");
-                case PRO -> local.equals("Name") || local.equals("FilePath") || local.equals("FileSize")
+                case PRO, VD1 -> local.equals("Name") || local.equals("FilePath") || local.equals("FileSize")
                         || local.equals("Time") || local.equals("FileFlag") || local.equals("FileType");
                 case MINI -> (depth == 2 && local.equals("amount"))
                         || (depth == 3 && (local.equals("name") || local.equals("size") || local.equals("time")));
@@ -628,11 +649,11 @@ public final class DashcamClient {
                         setRecordingField(local, value);
                     }
                 }
-                if ((mode == XmlMode.PRO && local.equals("File"))
+                if (((mode == XmlMode.PRO || mode == XmlMode.VD1) && local.equals("File"))
                         || (mode == XmlMode.MINI && depth == 2 && local.equals("file"))) {
                     completeRecording();
                 }
-                if (depth == 1 && mode == XmlMode.PRO) completeRecording();
+                if (depth == 1 && (mode == XmlMode.PRO || mode == XmlMode.VD1)) completeRecording();
                 if (mode == XmlMode.SETTINGS && local.equals("Function")) completeSetting();
                 depth--;
             } catch (CameraException | NumberFormatException exception) {
@@ -678,12 +699,19 @@ public final class DashcamClient {
                     case "2" -> Kind.PHOTO;
                     default -> null;
                 };
-                case "FileType" -> channel = switch (value) {
-                    case "0" -> Channel.FRONT;
-                    case "1" -> Channel.CABIN;
-                    case "2" -> Channel.REAR;
-                    default -> null;
-                };
+                case "FileType" -> {
+                    if (mode == XmlMode.VD1) {
+                        try { channel = Integer.parseInt(value) == 0 ? Channel.FRONT : Channel.REAR; }
+                        catch (NumberFormatException ignored) { channel = null; }
+                    } else {
+                        channel = switch (value) {
+                            case "0" -> Channel.FRONT;
+                            case "1" -> Channel.CABIN;
+                            case "2" -> Channel.REAR;
+                            default -> null;
+                        };
+                    }
+                }
                 case "amount" -> {
                     total = Integer.parseInt(value);
                     totalPresent = true;
@@ -696,6 +724,7 @@ public final class DashcamClient {
             if (path != null && !path.isEmpty()) {
                 String normalized = recordingPath(path);
                 String display = name == null || name.isEmpty() ? normalized.substring(normalized.lastIndexOf('/') + 1) : name;
+                if (mode == XmlMode.VD1) kind = vd1Kind(normalized);
                 recordings.add(new Recording(normalized, display, size, time, kind, channel));
             } else if (mode == XmlMode.MINI) {
                 throw new CameraException("invalid_response");
@@ -706,6 +735,14 @@ public final class DashcamClient {
             time = "";
             kind = null;
             channel = null;
+        }
+
+        private Kind vd1Kind(String path) {
+            String relative = "/" + path.toLowerCase(Locale.ROOT);
+            if (relative.contains("/baseus/movie/")) return Kind.NORMAL;
+            if (relative.contains("/baseus/emr/")) return Kind.EVENT;
+            if (relative.contains("/baseus/photo/")) return Kind.PHOTO;
+            return null;
         }
     }
 }

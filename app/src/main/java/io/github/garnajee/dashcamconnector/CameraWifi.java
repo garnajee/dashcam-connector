@@ -6,15 +6,18 @@ import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 
+import java.net.Inet4Address;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -180,6 +183,22 @@ final class CameraWifi {
 
     String stateKey() { return state; }
     String ssid() { return ssid; }
+
+    String gateway(Network network) {
+        if (connectivity == null || network == null) return null;
+        LinkProperties properties = connectivity.getLinkProperties(network);
+        if (properties == null) return null;
+        for (RouteInfo route : properties.getRoutes()) {
+            if (route.isDefaultRoute() && route.getGateway() instanceof Inet4Address address && !address.isAnyLocalAddress()) {
+                return address.getHostAddress();
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Inet4Address address = properties.getDhcpServerAddress();
+            if (address != null && !address.isAnyLocalAddress()) return address.getHostAddress();
+        }
+        return null;
+    }
 
     void setListener(Runnable listener) {
         if (!listeners.contains(listener)) listeners.add(listener);

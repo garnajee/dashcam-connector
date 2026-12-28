@@ -139,7 +139,12 @@ public final class MainActivity extends Activity {
     }
 
     private void readPreferences() {
-        profile = settings.getBoolean("mini", false) ? Profile.V2_MINI : Profile.V2_PRO;
+        Profile previous = settings.getBoolean("mini", false) ? Profile.V2_MINI : Profile.V2_PRO;
+        try {
+            profile = Profile.valueOf(settings.getString("model", previous.name()));
+        } catch (IllegalArgumentException exception) {
+            profile = previous;
+        }
         channel = settings.getBoolean("rear", false) ? Channel.REAR : Channel.FRONT;
         int savedKind = settings.getInt("kind", 0);
         kind = Kind.values()[Math.max(0, Math.min(savedKind, Kind.values().length - 1))];
@@ -264,18 +269,19 @@ public final class MainActivity extends Activity {
         }
         boolean justConnected = state.equals("wifi_connected") && !state.equals(priorWifiState);
         priorWifiState = state;
+        profileLabel.setText(strings.text("profile_and_host", profileName(profile), shownHost()));
         if (justConnected && !busy) loadCatalog();
     }
 
     private void updateControls() {
-        profileLabel.setText(strings.text("profile_and_host", profileName(profile), host.isEmpty() ? profile.defaultHost : host));
+        profileLabel.setText(strings.text("profile_and_host", profileName(profile), shownHost()));
         configure.setEnabled(!busy);
         wifiMenu.setEnabled(!busy);
         live.setEnabled(!busy);
         capture.setEnabled(!busy);
         refresh.setEnabled(!busy);
         filters.setEnabled(!busy);
-        Channel selected = profile == Profile.V2_MINI ? channel : proChannel;
+        Channel selected = catalogueChannel();
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
         filters.setText(strings.text("catalog_filter_summary", channelName(selected), kindName(category)));
         list.setEnabled(!busy);
@@ -357,12 +363,10 @@ public final class MainActivity extends Activity {
     private void connect(String name, String password) {
         try {
             wifi.connect(name, password);
-            String normalized = name.toLowerCase(Locale.ROOT);
-            Profile guessed = normalized.contains("v2 mini") || normalized.contains("v2-mini") ? Profile.V2_MINI
-                    : normalized.contains("v2 pro") || normalized.contains("v2-pro") ? Profile.V2_PRO : profile;
+            Profile guessed = Profile.suggestedForSsid(name, profile);
             if (guessed != profile && host.isEmpty()) {
                 profile = guessed;
-                settings.edit().putBoolean("mini", guessed == Profile.V2_MINI).apply();
+                settings.edit().putString("model", guessed.name()).apply();
                 resetCatalog();
             }
             updateControls();
@@ -374,12 +378,12 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettingsMenu() {
-        String[] options = profile == Profile.V2_PRO
+        String[] options = profile.hasCameraSettings()
                 ? labels("app_settings", "camera_settings", "wifi_password_change")
                 : labels("app_settings", "wifi_password_change");
         new AlertDialog.Builder(this).setTitle(strings.text("settings")).setItems(options, (dialog, selected) -> {
             if (selected == 0) showSettings();
-            else if (profile == Profile.V2_PRO && selected == 1) loadCameraSettings();
+            else if (profile.hasCameraSettings() && selected == 1) loadCameraSettings();
             else showWifiPassword();
         }).setNegativeButton(strings.text("cancel"), null).show();
     }
@@ -496,8 +500,10 @@ public final class MainActivity extends Activity {
 
     private void showSettings() {
         LinearLayout form = form();
-        Spinner profiles = spinner(form, "profile", new String[]{profileName(Profile.V2_PRO), profileName(Profile.V2_MINI)},
-                profile == Profile.V2_MINI ? 1 : 0);
+        Profile[] models = Profile.values();
+        String[] names = new String[models.length];
+        for (int i = 0; i < names.length; i++) names[i] = profileName(models[i]);
+        Spinner profiles = spinner(form, "profile", names, profile.ordinal());
         EditText authority = edit(form, "host", host, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         authority.setHint(strings.text("host_default"));
         EditText delay = edit(form, "timeout", Integer.toString(timeout), InputType.TYPE_CLASS_NUMBER);
@@ -506,7 +512,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(strings.text("settings")).setView(scrolling(form))
                 .setNegativeButton(strings.text("cancel"), null).setPositiveButton(strings.text("save"), null).show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            Profile nextProfile = profiles.getSelectedItemPosition() == 1 ? Profile.V2_MINI : Profile.V2_PRO;
+            Profile nextProfile = models[profiles.getSelectedItemPosition()];
             String nextHost = authority.getText().toString().trim();
             int nextDelay;
             try {
@@ -523,7 +529,7 @@ public final class MainActivity extends Activity {
                 return;
             }
             String nextLocale = LANGUAGES[languages.getSelectedItemPosition()];
-            settings.edit().putBoolean("mini", nextProfile == Profile.V2_MINI).putString("host", nextHost)
+            settings.edit().putString("model", nextProfile.name()).putString("host", nextHost)
                     .putInt("timeout", nextDelay).putString("language", nextLocale).apply();
             dialog.dismiss();
             if (!language.equals(nextLocale)) {
@@ -539,8 +545,11 @@ public final class MainActivity extends Activity {
     private void showFilters() {
         LinearLayout form = form();
         boolean mini = profile == Profile.V2_MINI;
-        Spinner channels = spinner(form, "channel", mini ? labels("front", "rear") : labels("all_channels", "front", "rear", "cabin"),
-                mini ? channel.ordinal() : proChannel == null ? 0 : proChannel.ordinal() + 1);
+        Channel selectedChannel = catalogueChannel();
+        String[] channelNames = mini ? labels("front", "rear") : profile == Profile.VD1_PRO_4K
+                ? labels("all_channels", "front", "rear") : labels("all_channels", "front", "rear", "cabin");
+        Spinner channels = spinner(form, "channel", channelNames,
+                mini ? channel.ordinal() : selectedChannel == null ? 0 : selectedChannel.ordinal() + 1);
         Spinner kinds = spinner(form, "kind", mini ? labels("normal", "event", "photo") : labels("all_recordings", "normal", "event", "photo"),
                 mini ? kind.ordinal() : proKind == null ? 0 : proKind.ordinal() + 1);
         new AlertDialog.Builder(this).setTitle(strings.text("filters")).setView(form)
@@ -569,7 +578,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loadCatalog() {
-        Channel selected = profile == Profile.V2_MINI ? channel : proChannel;
+        Channel selected = catalogueChannel();
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
         work("loading", (client, network, cancelled) -> {
             List<Recording> result = client.listRecordings(selected, category);
@@ -601,6 +610,22 @@ public final class MainActivity extends Activity {
             };
         });
     }
+
+    private Channel catalogueChannel() {
+        if (profile == Profile.V2_MINI) return channel;
+        return profile == Profile.VD1_PRO_4K && proChannel == Channel.CABIN ? null : proChannel;
+    }
+
+    private String addressFor(Network network) {
+        if (!host.isEmpty()) return host;
+        if (profile == Profile.VD1_PRO_4K) {
+            String gateway = wifi.gateway(network);
+            if (gateway != null) return gateway;
+        }
+        return profile.defaultHost;
+    }
+
+    private String shownHost() { return addressFor(wifi.network()); }
 
     private void showRecording(Recording item) {
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.path())
@@ -718,7 +743,7 @@ public final class MainActivity extends Activity {
         AtomicBoolean token = new AtomicBoolean();
         DashcamClient client;
         try {
-            client = new DashcamClient(profile, host, timeout * 1000,
+            client = new DashcamClient(profile, addressFor(network), timeout * 1000,
                     url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), token::get);
         } catch (CameraException exception) {
             message(exception.code());
@@ -798,7 +823,13 @@ public final class MainActivity extends Activity {
     private String channelName(Channel value) {
         return strings.text(value == null ? "all_channels" : value.name().toLowerCase(Locale.ROOT));
     }
-    private String profileName(Profile value) { return value == Profile.V2_MINI ? "Baseus V2 Mini" : "Baseus V2 Pro"; }
+    private String profileName(Profile value) {
+        return switch (value) {
+            case V2_PRO -> "Baseus V2 Pro";
+            case V2_MINI -> "Baseus V2 Mini";
+            case VD1_PRO_4K -> "Baseus VD1 Pro 4K";
+        };
+    }
     private void message(String key) { Toast.makeText(this, strings.text(key), Toast.LENGTH_LONG).show(); }
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 

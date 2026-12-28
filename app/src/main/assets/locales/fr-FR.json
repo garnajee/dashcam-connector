@@ -112,12 +112,12 @@
   "wifi_password_change": "Changer le mot de passe Wi-Fi",
   "wifi_password_new": "Nouveau mot de passe",
   "wifi_password_repeat": "Confirmer le nouveau mot de passe",
-  "wifi_password_apply": "Changer et redémarrer le Wi-Fi",
+  "wifi_password_apply": "Appliquer le nouveau mot de passe",
   "wifi_password_rules": "Saisissez 8 lettres ou chiffres, dont au moins une lettre et un chiffre.",
   "wifi_password_mismatch": "Les deux mots de passe doivent correspondre.",
-  "wifi_password_reconnect_hint": "Le Wi-Fi de la caméra va redémarrer. Reconnectez-vous avec le nouveau mot de passe lorsque le réseau réapparaît.",
+  "wifi_password_reconnect_hint": "La caméra peut redémarrer son Wi-Fi. Reconnectez-vous avec le nouveau mot de passe lorsque le réseau est disponible.",
   "wifi_password_changing": "Modification du mot de passe Wi-Fi…",
-  "wifi_password_changed": "La caméra a confirmé le changement. Reconnectez-vous avec le nouveau mot de passe lorsque le réseau réapparaît.",
+  "wifi_password_changed": "La caméra a confirmé le changement. Reconnectez-vous avec le nouveau mot de passe si le Wi-Fi redémarre.",
   "wifi_password_restart_unconfirmed": "La caméra a accepté le nouveau mot de passe, mais la reconnexion reste à confirmer. Vérifiez le Wi-Fi de la caméra.",
   "wifi_password_change_unconfirmed": "L’accusé de réception est indisponible. Le changement a pu être appliqué. Vérifiez la connexion dans Android avant de renouveler la demande."
 }

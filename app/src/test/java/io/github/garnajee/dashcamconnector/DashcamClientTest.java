@@ -179,6 +179,43 @@ public final class DashcamClientTest {
         assertEquals(Arrays.asList(setter, "/?custom=1&cmd=3018"), queries);
     }
 
+    @Test public void vd1UsesItsOwnRecordingCategoriesAndRearChannelMapping() throws Exception {
+        serve(PRO_CATALOG, "<List><File><FilePath>A:\\BASEUS\\Movie\\front.mp4</FilePath>"
+                + "<FileType>0</FileType><FileFlag>1</FileFlag></File>"
+                + "<File><FilePath>A:\\Baseus\\EMR\\rear clip.mp4</FilePath>"
+                + "<FileType>1</FileType><FileFlag>0</FileFlag></File></List>");
+        serve("/Baseus/EMR/rear%20clip.mp4", "dashcam recording");
+        serve("/?custom=1&cmd=2015&par=1", "<Function><Status>0</Status></Function>");
+        serve(PRO_LIVE, "<Function><Status>0</Status><MovieLiveViewLink>rtsp://192.168.9.4/live</MovieLiveViewLink></Function>");
+        var client = client(DashcamClient.Profile.VD1_PRO_4K);
+        List<DashcamClient.Recording> events = client.listRecordings(DashcamClient.Channel.REAR, DashcamClient.Kind.EVENT);
+        assertEquals(1, events.size());
+        assertEquals("http://192.168.9.4:8080/Baseus/EMR/rear%20clip.mp4", client.recordingUri(events.get(0)).toString());
+        var output = new ByteArrayOutputStream();
+        client.download(events.get(0), output, (received, total) -> {}, () -> false);
+        assertEquals("dashcam recording", output.toString("UTF-8"));
+        assertEquals("rtsp://192.168.9.4/live", client.streamUrl(null).toString());
+        assertEquals(Arrays.asList(PRO_CATALOG, "/Baseus/EMR/rear%20clip.mp4", "/?custom=1&cmd=2015&par=1", PRO_LIVE), queries);
+    }
+
+    @Test public void vd1PasswordChangeLetsTheFirmwareHandleItsOwnRestart() throws Exception {
+        String setter = "/?custom=1&cmd=3004&str=Test5678";
+        serve(setter, "<Function><Status>0</Status></Function>");
+        var client = client(DashcamClient.Profile.VD1_PRO_4K);
+        assertEquals(DashcamClient.WifiPasswordResult.ACKNOWLEDGED, client.changeWifiPassword("Test5678"));
+        assertEquals(Arrays.asList(setter), queries);
+    }
+
+    @Test public void vd1SsidVariantsSelectTheDistinctProfile() {
+        var vd1 = DashcamClient.Profile.VD1_PRO_4K;
+        var fallback = DashcamClient.Profile.V2_PRO;
+        assertEquals(vd1, DashcamClient.Profile.suggestedForSsid("VD1 Pro 4K-ABCD", fallback));
+        assertEquals(vd1, DashcamClient.Profile.suggestedForSsid("Baseus VD1Pro4K-ABCD", fallback));
+        assertEquals(DashcamClient.Profile.V2_MINI,
+                DashcamClient.Profile.suggestedForSsid("Baseus V2 Mini-ABCD", fallback));
+        assertEquals(fallback, DashcamClient.Profile.suggestedForSsid("Wi-Fi", fallback));
+    }
+
     private static final class FixtureConnection extends HttpURLConnection {
         final Response response;
         FixtureConnection(URL url, Response response) { super(url); this.response = response; }

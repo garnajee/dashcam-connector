@@ -2,7 +2,7 @@
 
 ## Compiler sur un poste
 
-Prérequis de build utilisés pour la version 0.2.0. JDK 25, Android SDK 36 et Build Tools 36.0.0. Le wrapper épingle Gradle 9.8.2 et contrôle le SHA-256 de sa distribution. Le code Java est compilé avec le niveau de langage 17.
+Prérequis de build utilisés pour la version 0.3.0. JDK 25, Android SDK 36 et Build Tools 36.0.0. Le wrapper épingle Gradle 9.8.2 et contrôle le SHA-256 de sa distribution. Le code Java est compilé avec le niveau de langage 17.
 
 ```bash
 export ANDROID_HOME=/chemin/vers/android-sdk
@@ -30,7 +30,7 @@ Utilisez votre propre conteneur de signature PKCS#12. Fournissez le chemin du fi
 
 Utilisez le même certificat pour livrer des mises à jour Android de la même application. Gardez une sauvegarde privée de la clé. Le choix de la variante release active la réduction du bytecode et des ressources.
 
-L’APK de release est accompagné d’un fichier `.sha256`. Après `apksigner verify --print-certs`, le SHA-256 du certificat des versions 0.1.0 et 0.2.0 est `f2ca625731c31a738692def2a174340e16c35183c4ffcff8c3b59f6f0a7d904f`. [Releases](https://github.com/garnajee/dashcam-connector/releases)
+L’APK de release est accompagné d’un fichier `.sha256`. Après `apksigner verify --print-certs`, le SHA-256 du certificat des versions 0.1.0, 0.2.0 et 0.3.0 est `f2ca625731c31a738692def2a174340e16c35183c4ffcff8c3b59f6f0a7d904f`. [Releases](https://github.com/garnajee/dashcam-connector/releases)
 
 ## GitHub Actions
 

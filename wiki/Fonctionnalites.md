@@ -4,7 +4,7 @@ Les opérations ci-dessous passent par le réseau de la caméra. Dashcam Connect
 
 ## Catalogue
 
-**Charger les fichiers** interroge le stockage de la caméra. Chaque ligne affiche le nom et, si disponibles, la date et la taille. Les filtres servent à sélectionner un canal et la catégorie Normal, Événement ou Photo. V2 Mini récupère des pages et démarre sur la vidéo normale du canal avant. V2 Pro charge le catalogue annoncé par la caméra, avec les vues avant, arrière et habitacle si la caméra les fournit.
+**Charger les fichiers** interroge le stockage de la caméra. Chaque ligne affiche le nom et, si disponibles, la date et la taille. Les filtres servent à sélectionner un canal et la catégorie Normal, Événement ou Photo. V2 Mini récupère des pages et démarre sur la vidéo normale du canal avant. V2 Pro charge le catalogue annoncé par la caméra, avec les vues avant, arrière et habitacle si la caméra les fournit. La VD1 Pro 4K prend en charge les canaux avant et arrière et reconnaît les catégories à partir des dossiers du catalogue.
 
 ## Visionner ou télécharger un fichier
 
@@ -14,9 +14,9 @@ Le transfert est progressif et annulable. Une interruption peut être récupér�
 
 ## Direct, photo et réglages caméra
 
-**Vue en direct** ouvre le lecteur RTSP intégré. Sur V2 Pro, le lecteur utilise l’adresse annoncée par la caméra. Sur V2 Mini, il utilise le canal choisi dans le filtre et le mode de lecture indiqué par le micrologiciel. Le direct V2 Mini est disponible dans les modes où les canaux disposent d’URL distinctes.
+**Vue en direct** ouvre le lecteur RTSP intégré. Sur VD1 Pro et V2 Pro, le lecteur utilise l’adresse annoncée par la caméra. Sur V2 Mini, il utilise le canal choisi dans le filtre et le mode de lecture indiqué par le micrologiciel. Le direct V2 Mini est disponible dans les modes où les canaux disposent d’URL distinctes.
 
-**Photo** demande une capture que la caméra enregistre. **Réglages de la caméra** sur V2 Pro permet de modifier la résolution, la durée des clips et le microphone parmi les options renvoyées par le micrologiciel. Le mot de passe du point d’accès se règle dans les deux profils. [Procédure Wi-Fi et mot de passe](Connexion-Wi-Fi.md)
+**Photo** demande une capture que la caméra enregistre. **Réglages de la caméra** sur VD1 Pro et V2 Pro permet de modifier la résolution, la durée des clips et le microphone parmi les options renvoyées par le micrologiciel. Le mot de passe du point d’accès se règle dans les trois profils. [Procédure Wi-Fi et mot de passe](Connexion-Wi-Fi.md)
 
 ## Vidéos d’événement et conservation
 
@@ -24,7 +24,7 @@ Le filtre **Événement** affiche les fichiers que la caméra classe dans cette 
 
 ## Réglages de l’application et langues
 
-- **Modèle** sélectionne le protocole V2 Pro ou V2 Mini.
+- **Modèle** sélectionne le profil VD1 Pro 4K, V2 Pro ou V2 Mini.
 - **Adresse** accepte un nom d’hôte, une adresse IP ou `hôte:port`. Laissez le champ vide pour utiliser l’adresse du profil.
 - **Délai réseau** règle le temps d’attente d’une opération, de 1 à 60 secondes.
 - **Langue** propose le réglage du système, le français (France) et l’anglais (États-Unis). L’anglais sert de repli quand aucune des langues du téléphone n’est prise en charge.

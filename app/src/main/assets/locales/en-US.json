@@ -112,12 +112,12 @@
   "wifi_password_change": "Change Wi-Fi password",
   "wifi_password_new": "New password",
   "wifi_password_repeat": "Confirm the new password",
-  "wifi_password_apply": "Change and restart Wi-Fi",
+  "wifi_password_apply": "Apply the new password",
   "wifi_password_rules": "Enter 8 letters or digits, including at least one letter and one digit.",
   "wifi_password_mismatch": "The two passwords must match.",
-  "wifi_password_reconnect_hint": "The camera’s Wi-Fi will restart. Rejoin it with the new password once the network reappears.",
+  "wifi_password_reconnect_hint": "The camera may restart its Wi-Fi. Rejoin it with the new password when the network is available.",
   "wifi_password_changing": "Changing the Wi-Fi password…",
-  "wifi_password_changed": "The camera confirmed the change. Rejoin its network with the new password when it reappears.",
+  "wifi_password_changed": "The camera confirmed the change. Rejoin its network with the new password if Wi-Fi restarts.",
   "wifi_password_restart_unconfirmed": "The camera accepted the password. Reconnection is pending. Check the camera Wi-Fi.",
   "wifi_password_change_unconfirmed": "The camera did not confirm the change. It may have applied the password. Check the connection in Android before trying again."
 }
