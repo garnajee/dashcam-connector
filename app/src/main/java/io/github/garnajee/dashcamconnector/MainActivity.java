@@ -1,0 +1,721 @@
+package io.github.garnajee.dashcamconnector;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Network;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.webkit.MimeTypeMap;
+import android.widget.ArrayAdapter;
+import android.widget.BaseAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.Proxy;
+import java.net.URI;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.garnajee.dashcamconnector.DashcamClient.CameraException;
+import io.github.garnajee.dashcamconnector.DashcamClient.Channel;
+import io.github.garnajee.dashcamconnector.DashcamClient.Kind;
+import io.github.garnajee.dashcamconnector.DashcamClient.Profile;
+import io.github.garnajee.dashcamconnector.DashcamClient.Recording;
+
+public final class MainActivity extends Activity {
+    private static final int NAVY = 0xff101c31;
+    private static final int INK = 0xff15263e;
+    private static final int MUTED = 0xff4a5d77;
+    private static final int BLUE = 0xff175cd3;
+    private static final int PANEL = 0xffeef3fa;
+    private static final int ON_NAVY = 0xffdeebff;
+    private static final int PERMISSION_WIFI = 40;
+    private static final String[] LANGUAGES = {Strings.SYSTEM, Strings.FRENCH, Strings.ENGLISH};
+
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Runnable wifiListener = this::networkChanged;
+    private List<Recording> recordings = Collections.emptyList();
+    private SharedPreferences settings;
+    private CameraWifi wifi;
+    private Strings strings;
+    private Profile profile;
+    private Channel channel;
+    private Kind kind;
+    private String host;
+    private String language;
+    private int timeout;
+    private String priorWifiState;
+    private Runnable permissionAction;
+    private AtomicBoolean cancellation;
+    private boolean busy;
+    private boolean scanning;
+    private TextView profileLabel;
+    private TextView wifiLabel;
+    private TextView listStatus;
+    private Button configure;
+    private Button wifiMenu;
+    private Button live;
+    private Button refresh;
+    private Button filters;
+    private Button cancel;
+    private ProgressBar progress;
+    private ListView list;
+    private RecordingsAdapter adapter;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        settings = getSharedPreferences("dashcam", MODE_PRIVATE);
+        wifi = CameraWifi.get(this);
+        readPreferences();
+        strings = new Strings(this, language);
+        buildScreen();
+    }
+
+    @Override protected void onStart() {
+        super.onStart();
+        wifi.setListener(wifiListener);
+        networkChanged();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        networkChanged();
+    }
+
+    @Override protected void onStop() {
+        wifi.clearListener(wifiListener);
+        super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (cancellation != null) cancellation.set(true);
+        io.shutdownNow();
+        permissionAction = null;
+        super.onDestroy();
+    }
+
+    private void readPreferences() {
+        profile = settings.getBoolean("mini", false) ? Profile.V2_MINI : Profile.V2_PRO;
+        channel = settings.getBoolean("rear", false) ? Channel.REAR : Channel.FRONT;
+        int savedKind = settings.getInt("kind", 0);
+        kind = Kind.values()[Math.max(0, Math.min(savedKind, Kind.values().length - 1))];
+        host = settings.getString("host", "");
+        language = settings.getString("language", Strings.SYSTEM);
+        timeout = settings.getInt("timeout", 10);
+    }
+
+    private void buildScreen() {
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(NAVY);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                var bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            } else {
+                view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                        insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        LinearLayout page = column();
+        page.setBackgroundColor(PANEL);
+        root.addView(page, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout header = row();
+        header.setBackgroundColor(NAVY);
+        header.setPadding(dp(16), dp(12), dp(12), dp(14));
+        ImageView mark = new ImageView(this);
+        mark.setImageResource(R.drawable.ic_launcher);
+        header.addView(mark, new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout heading = column();
+        heading.setPadding(dp(10), 0, dp(4), 0);
+        TextView title = label("Dashcam Connector", 19, Color.WHITE, true);
+        title.setAccessibilityHeading(true);
+        heading.addView(title);
+        profileLabel = label("", 13, ON_NAVY, false);
+        heading.addView(profileLabel);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        configure = button("settings", 0xff243652, Color.WHITE, this::showSettings);
+        header.addView(configure);
+        page.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout wifiCard = row();
+        wifiCard.setPadding(dp(12), dp(6), dp(6), dp(6));
+        wifiCard.setBackground(rounded(Color.WHITE, 14));
+        wifiLabel = label("", 14, INK, true);
+        wifiLabel.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        wifiCard.addView(wifiLabel, new LinearLayout.LayoutParams(0, -2, 1));
+        wifiMenu = button("wifi_menu", 0xffe6effe, BLUE, this::showWifiMenu);
+        wifiCard.addView(wifiMenu);
+        page.addView(wifiCard, spaced(12, 12, 12, 0));
+
+        LinearLayout actions = row();
+        live = button("open_live", BLUE, Color.WHITE, this::openLive);
+        actions.addView(live, new LinearLayout.LayoutParams(0, -2, 1));
+        refresh = button("refresh", 0xffdce9fc, BLUE, this::loadCatalog);
+        LinearLayout.LayoutParams refreshParams = new LinearLayout.LayoutParams(0, -2, 1);
+        refreshParams.leftMargin = dp(8);
+        actions.addView(refresh, refreshParams);
+        page.addView(actions, spaced(12, 8, 12, 0));
+
+        LinearLayout catalogHeader = row();
+        TextView catalogTitle = label(strings.text("catalog"), 19, INK, true);
+        catalogTitle.setAccessibilityHeading(true);
+        catalogHeader.addView(catalogTitle, new LinearLayout.LayoutParams(0, -2, 1));
+        filters = button("filters", 0xffdce9fc, BLUE, this::showFilters);
+        catalogHeader.addView(filters);
+        page.addView(catalogHeader, spaced(14, 6, 12, 0));
+
+        LinearLayout statusRow = row();
+        listStatus = label(strings.text("catalog_hint"), 13, MUTED, false);
+        listStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        statusRow.addView(listStatus, new LinearLayout.LayoutParams(0, -2, 1));
+        cancel = button("cancel", 0xfffae7e6, 0xff8a201c, () -> {
+            if (cancellation != null) cancellation.set(true);
+            listStatus.setText(strings.text("cancelling"));
+            cancel.setEnabled(false);
+        });
+        cancel.setVisibility(View.GONE);
+        statusRow.addView(cancel);
+        page.addView(statusRow, spaced(14, 0, 12, 4));
+        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setProgressTintList(ColorStateList.valueOf(BLUE));
+        progress.setVisibility(View.GONE);
+        page.addView(progress, spaced(12, 0, 12, 6));
+
+        list = new ListView(this);
+        list.setDivider(null);
+        list.setClipToPadding(false);
+        list.setPadding(dp(12), 0, dp(12), dp(8));
+        adapter = new RecordingsAdapter();
+        list.setAdapter(adapter);
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            if (!busy) showRecording(recordings.get(position));
+        });
+        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+        root.requestApplyInsets();
+        updateControls();
+    }
+
+    private void networkChanged() {
+        String state = wifi.stateKey();
+        String networkName = wifi.ssid();
+        if (state.equals("wifi_connected") && networkName != null) {
+            wifiLabel.setText(strings.text("wifi_named", networkName));
+        } else if (state.equals("wifi_idle") && wifi.network() != null) {
+            wifiLabel.setText(strings.text("wifi_system_ready"));
+        } else {
+            wifiLabel.setText(strings.text(state));
+        }
+        boolean justConnected = state.equals("wifi_connected") && !state.equals(priorWifiState);
+        priorWifiState = state;
+        if (justConnected && !busy) loadCatalog();
+    }
+
+    private void updateControls() {
+        profileLabel.setText(strings.text("profile_and_host", profileName(profile), host.isEmpty() ? profile.defaultHost : host));
+        configure.setEnabled(!busy);
+        wifiMenu.setEnabled(!busy && !scanning);
+        live.setEnabled(!busy);
+        refresh.setEnabled(!busy);
+        filters.setVisibility(profile == Profile.V2_MINI ? View.VISIBLE : View.GONE);
+        filters.setEnabled(!busy);
+        filters.setText(strings.text("catalog_filter_summary", strings.text(channel == Channel.FRONT ? "front" : "rear"), kindName(kind)));
+        list.setEnabled(!busy);
+        cancel.setVisibility(busy ? View.VISIBLE : View.GONE);
+        cancel.setEnabled(busy);
+        progress.setVisibility(busy ? View.VISIBLE : View.GONE);
+    }
+
+    private void showWifiMenu() {
+        String[] choices = labels("wifi_scan", "wifi_manual", "wifi_system", "wifi_disconnect");
+        new AlertDialog.Builder(this).setTitle(strings.text("wifi_menu")).setItems(choices, (dialog, position) -> {
+            switch (position) {
+                case 0 -> requestWifiPermission(wifi.missingScanPermissions(), this::scanWifi);
+                case 1 -> showConnection(null);
+                case 2 -> startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
+                case 3 -> wifi.disconnect();
+                default -> { }
+            }
+        }).show();
+    }
+
+    private void requestWifiPermission(String[] missing, Runnable action) {
+        if (missing.length == 0) {
+            action.run();
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle(strings.text("wifi_permission_title"))
+                .setMessage(strings.text("wifi_permission"))
+                .setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("continue"), (dialog, which) -> {
+                    permissionAction = action;
+                    requestPermissions(missing, PERMISSION_WIFI);
+                }).show();
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (requestCode != PERMISSION_WIFI) return;
+        Runnable action = permissionAction;
+        permissionAction = null;
+        boolean granted = false;
+        for (int i = 0; i < grants.length; i++) {
+            if (!permissions[i].equals(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    && grants[i] == android.content.pm.PackageManager.PERMISSION_GRANTED) granted = true;
+        }
+        if (granted && action != null) action.run();
+        else message("wifi_permission_denied");
+    }
+
+    private void scanWifi() {
+        scanning = true;
+        wifiLabel.setText(strings.text("wifi_scanning"));
+        updateControls();
+        wifi.scan(found -> {
+            scanning = false;
+            if (isFinishing() || isDestroyed()) return;
+            networkChanged();
+            updateControls();
+            AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle(strings.text("wifi_scan"));
+            if (found.isEmpty()) dialog.setMessage(strings.text("wifi_scan_empty"));
+            else dialog.setItems(found.toArray(new String[0]), (choice, index) -> showConnection(found.get(index)));
+            dialog.setPositiveButton(strings.text("wifi_manual"), (choice, index) -> showConnection(null))
+                    .setNegativeButton(strings.text("cancel"), null).show();
+        }, () -> {
+            scanning = false;
+            if (isFinishing() || isDestroyed()) return;
+            networkChanged();
+            updateControls();
+            message("wifi_scan_error");
+        });
+    }
+
+    private void showConnection(String picked) {
+        LinearLayout form = form();
+        EditText ssid = edit(form, "wifi_ssid", picked == null ? "" : picked, InputType.TYPE_CLASS_TEXT);
+        EditText pass = edit(form, "wifi_password", "", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(label(strings.text("wifi_password_help"), 13, MUTED, false));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(strings.text("wifi_connect"))
+                .setView(scrolling(form)).setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("wifi_connect"), null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String name = ssid.getText().toString();
+            if (name.trim().isEmpty()) {
+                ssid.setError(strings.text("wifi_ssid_required"));
+                return;
+            }
+            String password = pass.getText().toString();
+            pass.setText("");
+            dialog.dismiss();
+            requestWifiPermission(wifi.missingConnectionPermissions(), () -> connect(name, password));
+        });
+    }
+
+    private void connect(String name, String password) {
+        try {
+            wifi.connect(name, password);
+            String normalized = name.toLowerCase(Locale.ROOT);
+            Profile guessed = normalized.contains("v2 mini") || normalized.contains("v2-mini") ? Profile.V2_MINI
+                    : normalized.contains("v2 pro") || normalized.contains("v2-pro") ? Profile.V2_PRO : profile;
+            if (guessed != profile && host.isEmpty()) {
+                profile = guessed;
+                settings.edit().putBoolean("mini", guessed == Profile.V2_MINI).apply();
+                resetCatalog();
+            }
+            updateControls();
+        } catch (IllegalArgumentException exception) {
+            message("wifi_credentials");
+        } catch (IllegalStateException | SecurityException exception) {
+            message("wifi_unavailable");
+        }
+    }
+
+    private void showSettings() {
+        LinearLayout form = form();
+        Spinner profiles = spinner(form, "profile", new String[]{profileName(Profile.V2_PRO), profileName(Profile.V2_MINI)},
+                profile == Profile.V2_MINI ? 1 : 0);
+        EditText authority = edit(form, "host", host, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        authority.setHint(strings.text("host_default"));
+        EditText delay = edit(form, "timeout", Integer.toString(timeout), InputType.TYPE_CLASS_NUMBER);
+        int languageIndex = Strings.FRENCH.equals(language) ? 1 : Strings.ENGLISH.equals(language) ? 2 : 0;
+        Spinner languages = spinner(form, "language", new String[]{strings.text("language_system"), "Français (France)", "English (US)"}, languageIndex);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(strings.text("settings")).setView(scrolling(form))
+                .setNegativeButton(strings.text("cancel"), null).setPositiveButton(strings.text("save"), null).show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            Profile nextProfile = profiles.getSelectedItemPosition() == 1 ? Profile.V2_MINI : Profile.V2_PRO;
+            String nextHost = authority.getText().toString().trim();
+            int nextDelay;
+            try {
+                nextDelay = Integer.parseInt(delay.getText().toString());
+                if (nextDelay < 1 || nextDelay > 60) throw new NumberFormatException();
+            } catch (NumberFormatException exception) {
+                delay.setError(strings.text("timeout_range"));
+                return;
+            }
+            try {
+                new DashcamClient(nextProfile, nextHost, nextDelay * 1000, null);
+            } catch (CameraException exception) {
+                authority.setError(strings.text(exception.code()));
+                return;
+            }
+            String nextLocale = LANGUAGES[languages.getSelectedItemPosition()];
+            settings.edit().putBoolean("mini", nextProfile == Profile.V2_MINI).putString("host", nextHost)
+                    .putInt("timeout", nextDelay).putString("language", nextLocale).apply();
+            dialog.dismiss();
+            if (!language.equals(nextLocale)) {
+                recreate();
+            } else {
+                if (profile != nextProfile || !host.equals(nextHost)) resetCatalog();
+                readPreferences();
+                updateControls();
+            }
+        });
+    }
+
+    private void showFilters() {
+        LinearLayout form = form();
+        Spinner channels = spinner(form, "channel", labels("front", "rear"), channel.ordinal());
+        Spinner kinds = spinner(form, "kind", labels("normal", "event", "photo"), kind.ordinal());
+        new AlertDialog.Builder(this).setTitle(strings.text("filters")).setView(form)
+                .setNegativeButton(strings.text("cancel"), null).setPositiveButton(strings.text("apply"), (dialog, which) -> {
+                    channel = Channel.values()[channels.getSelectedItemPosition()];
+                    kind = Kind.values()[kinds.getSelectedItemPosition()];
+                    settings.edit().putBoolean("rear", channel == Channel.REAR).putInt("kind", kind.ordinal()).apply();
+                    resetCatalog();
+                    updateControls();
+                    loadCatalog();
+                }).show();
+    }
+
+    private void resetCatalog() {
+        recordings = Collections.emptyList();
+        adapter.notifyDataSetChanged();
+        listStatus.setText(strings.text("catalog_hint"));
+    }
+
+    private void loadCatalog() {
+        Channel selected = channel;
+        Kind category = kind;
+        work("loading", (client, network, cancelled) -> {
+            List<Recording> result = client.listRecordings(selected, category);
+            if (cancelled.get()) throw new InterruptedIOException();
+            return () -> {
+                recordings = result;
+                adapter.notifyDataSetChanged();
+                list.setSelection(0);
+                listStatus.setText(result.isEmpty() ? strings.text("catalog_empty") : strings.text("catalog_count", result.size()));
+            };
+        });
+    }
+
+    private void openLive() {
+        Channel selected = channel;
+        String selectedLanguage = language;
+        work("live_connecting", (client, network, cancelled) -> {
+            URI address = client.streamUrl(selected);
+            if (cancelled.get()) throw new InterruptedIOException();
+            return () -> {
+                listStatus.setText(strings.text("live_ready"));
+                Intent player = new Intent(this, LiveActivity.class)
+                        .putExtra(LiveActivity.EXTRA_URL, address.toASCIIString())
+                        .putExtra(LiveActivity.EXTRA_LANGUAGE, selectedLanguage)
+                        .putExtra(LiveActivity.EXTRA_NETWORK, network);
+                startActivity(player);
+            };
+        });
+    }
+
+    private void showRecording(Recording item) {
+        new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.path())
+                .setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("download"), (dialog, which) -> download(item)).show();
+    }
+
+    private void download(Recording item) {
+        work("download_start", (client, network, cancelled) -> {
+            String filename = item.path().substring(item.path().lastIndexOf('/') + 1);
+            filename = Uri.decode(filename).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
+            if (filename.isEmpty() || filename.equals(".") || filename.equals("..")) filename = "recording";
+            int dot = filename.lastIndexOf('.');
+            String extension = dot > -1 ? filename.substring(dot + 1).toLowerCase(Locale.ROOT) : "";
+            String mediaType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+            String mime = mediaType == null ? "application/octet-stream" : mediaType;
+            ContentResolver resolver = getApplicationContext().getContentResolver();
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+            values.put(MediaStore.Downloads.MIME_TYPE, mime);
+            values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Dashcam Connector");
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            Uri destination = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (destination == null) throw new IOException("No download destination");
+            boolean complete = false;
+            long[] lastProgress = {0};
+            try {
+                try (OutputStream output = resolver.openOutputStream(destination, "w")) {
+                    if (output == null) throw new IOException("Destination cannot be opened");
+                    client.download(item, output, (received, total) -> {
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastProgress[0] < 150 && received != total) return;
+                        lastProgress[0] = now;
+                        runOnUiThread(() -> {
+                            if (isDestroyed() || cancellation != cancelled || cancelled.get()) return;
+                            progress.setIndeterminate(total <= 0);
+                            if (total > 0) progress.setProgress((int) Math.min(100, received * 100.0 / total));
+                            listStatus.setText(strings.text("download_progress", readableSize(received)));
+                        });
+                    }, cancelled::get);
+                }
+                if (cancelled.get()) throw new InterruptedIOException();
+                ContentValues publish = new ContentValues();
+                publish.put(MediaStore.Downloads.IS_PENDING, 0);
+                if (resolver.update(destination, publish, null, null) != 1) throw new IOException("Destination cannot be published");
+                complete = true;
+            } finally {
+                if (!complete) resolver.delete(destination, null, null);
+            }
+            return () -> {
+                listStatus.setText(strings.text("download_saved"));
+                new AlertDialog.Builder(this).setTitle(strings.text("download_saved"))
+                        .setMessage(strings.text("download_folder"))
+                        .setNegativeButton(strings.text("done"), null)
+                        .setPositiveButton(strings.text("open"), (dialog, which) -> openDownload(destination, mime)).show();
+            };
+        });
+    }
+
+    private void openDownload(Uri destination, String mime) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(destination, mime)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException exception) {
+            message("no_viewer");
+        }
+    }
+
+    private interface Work {
+        Runnable perform(DashcamClient client, Network network, AtomicBoolean cancelled) throws IOException;
+    }
+
+    private void work(String status, Work action) {
+        if (busy) return;
+        Network network = wifi.network();
+        if (network == null) {
+            message("wifi_required");
+            return;
+        }
+        AtomicBoolean token = new AtomicBoolean();
+        DashcamClient client;
+        try {
+            client = new DashcamClient(profile, host, timeout * 1000,
+                    url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), token::get);
+        } catch (CameraException exception) {
+            message(exception.code());
+            return;
+        }
+        cancellation = token;
+        busy = true;
+        progress.setIndeterminate(true);
+        listStatus.setText(strings.text(status));
+        updateControls();
+        io.execute(() -> {
+            Runnable completion;
+            try {
+                completion = action.perform(client, network, token);
+            } catch (CameraException exception) {
+                completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : exception.code()));
+            } catch (IOException | SecurityException exception) {
+                completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : "network_error"));
+            }
+            Runnable outcome = completion;
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                busy = false;
+                cancellation = null;
+                updateControls();
+                outcome.run();
+            });
+        });
+    }
+
+    private final class RecordingsAdapter extends BaseAdapter {
+        @Override public int getCount() { return recordings.size(); }
+        @Override public Recording getItem(int position) { return recordings.get(position); }
+        @Override public long getItemId(int position) { return position; }
+        @Override public View getView(int position, View recycled, ViewGroup parent) {
+            Recording item = getItem(position);
+            FrameLayout outer;
+            TextView title;
+            TextView details;
+            if (recycled instanceof FrameLayout frame) {
+                outer = frame;
+                TextView[] views = (TextView[]) frame.getTag();
+                title = views[0];
+                details = views[1];
+            } else {
+                outer = new FrameLayout(MainActivity.this);
+                outer.setPadding(0, 0, 0, dp(6));
+                LinearLayout card = column();
+                card.setPadding(dp(12), dp(10), dp(12), dp(10));
+                card.setBackground(rounded(Color.WHITE, 12));
+                title = label("", 15, INK, true);
+                details = label("", 12, MUTED, false);
+                card.addView(title);
+                card.addView(details);
+                outer.addView(card);
+                outer.setTag(new TextView[]{title, details});
+            }
+            title.setText(item.name());
+            String description = item.time().isEmpty() ? item.path() : item.time();
+            if (item.sizeBytes() >= 0) description += " · " + readableSize(item.sizeBytes());
+            details.setText(description);
+            return outer;
+        }
+    }
+
+    private String readableSize(long size) {
+        if (size >= 1024 * 1024) return strings.text("size_mib", size / (1024.0 * 1024));
+        if (size >= 1024) return strings.text("size_kib", size / 1024.0);
+        return strings.text("size_bytes", size);
+    }
+
+    private String kindName(Kind value) { return strings.text(value.name().toLowerCase(Locale.ROOT)); }
+    private String profileName(Profile value) { return value == Profile.V2_MINI ? "Baseus V2 Mini" : "Baseus V2 Pro"; }
+    private void message(String key) { Toast.makeText(this, strings.text(key), Toast.LENGTH_LONG).show(); }
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+
+    private String[] labels(String... keys) {
+        List<String> values = new ArrayList<>(keys.length);
+        for (String key : keys) values.add(strings.text(key));
+        return values.toArray(new String[0]);
+    }
+
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+
+    private LinearLayout form() {
+        LinearLayout form = column();
+        form.setPadding(dp(22), dp(12), dp(22), dp(4));
+        return form;
+    }
+
+    private ScrollView scrolling(LinearLayout content) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        return scroll;
+    }
+
+    private TextView label(String content, int size, int color, boolean bold) {
+        TextView text = new TextView(this);
+        text.setText(content);
+        text.setTextSize(size);
+        text.setTextColor(color);
+        if (bold) text.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        return text;
+    }
+
+    private GradientDrawable rounded(int fill, int radius) {
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(fill);
+        background.setCornerRadius(dp(radius));
+        return background;
+    }
+
+    private Button button(String key, int fill, int foreground, Runnable press) {
+        Button button = new Button(this);
+        button.setAllCaps(false);
+        button.setText(strings.text(key));
+        button.setTextSize(13);
+        button.setTextColor(foreground);
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(dp(10), 0, dp(10), 0);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(ColorStateList.valueOf(0x301b315c),
+                rounded(fill, 10), null));
+        button.setOnClickListener(view -> press.run());
+        return button;
+    }
+
+    private LinearLayout.LayoutParams spaced(int left, int top, int right, int bottom) {
+        LinearLayout.LayoutParams layout = new LinearLayout.LayoutParams(-1, -2);
+        layout.setMargins(dp(left), dp(top), dp(right), dp(bottom));
+        return layout;
+    }
+
+    private EditText edit(LinearLayout parent, String key, String value, int type) {
+        TextView label = label(strings.text(key), 14, INK, true);
+        parent.addView(label);
+        EditText edit = new EditText(this);
+        edit.setId(View.generateViewId());
+        label.setLabelFor(edit.getId());
+        edit.setInputType(type);
+        edit.setSingleLine(true);
+        edit.setText(value);
+        parent.addView(edit, spaced(0, 0, 0, 6));
+        return edit;
+    }
+
+    private Spinner spinner(LinearLayout parent, String key, String[] choices, int position) {
+        TextView label = label(strings.text(key), 14, INK, true);
+        parent.addView(label);
+        Spinner spinner = new Spinner(this);
+        spinner.setId(View.generateViewId());
+        label.setLabelFor(spinner.getId());
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(position);
+        parent.addView(spinner, spaced(0, 0, 0, 10));
+        return spinner;
+    }
+}

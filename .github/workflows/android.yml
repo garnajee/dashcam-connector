@@ -1,0 +1,99 @@
+name: Android APK
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'app/src/**'
+      - '!app/src/**/*.md'
+      - '!app/src/**/.gitignore'
+      - 'app/build.gradle'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/**'
+      - '!gradle/**/*.md'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'app/src/**'
+      - '!app/src/**/*.md'
+      - '!app/src/**/.gitignore'
+      - 'app/build.gradle'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/**'
+      - '!gradle/**/*.md'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - name: Run unit tests and Android lint
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease
+      - name: Build signed release APK
+        id: release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.DASHCAM_KEYSTORE_BASE64 }}
+          DASHCAM_KEYSTORE_PASSWORD: ${{ secrets.DASHCAM_KEYSTORE_PASSWORD }}
+          DASHCAM_KEY_ALIAS: ${{ secrets.DASHCAM_KEY_ALIAS }}
+          DASHCAM_KEY_PASSWORD: ${{ secrets.DASHCAM_KEY_PASSWORD }}
+        run: |
+          if [[ -z "$KEYSTORE_BASE64" ]]; then exit 0; fi
+          if [[ -z "$DASHCAM_KEYSTORE_PASSWORD" || -z "$DASHCAM_KEY_ALIAS" || -z "$DASHCAM_KEY_PASSWORD" ]]; then
+            echo '::error::The release signing configuration is incomplete.'
+            exit 1
+          fi
+          umask 077
+          export DASHCAM_KEYSTORE_PATH="$RUNNER_TEMP/dashcam-release.p12"
+          trap 'rm -f -- "$DASHCAM_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$DASHCAM_KEYSTORE_PATH"
+          unset KEYSTORE_BASE64
+          ./gradlew --no-daemon :app:assembleRelease
+          echo 'built=true' >> "$GITHUB_OUTPUT"
+      - name: Build signed development APK
+        if: steps.release.outputs.built != 'true'
+        run: ./gradlew --no-daemon :app:assembleDebug
+      - name: Verify the APK signature
+        id: apk
+        env:
+          RELEASE_BUILT: ${{ steps.release.outputs.built }}
+        run: |
+          variant=debug
+          if [[ "$RELEASE_BUILT" == 'true' ]]; then variant=release; fi
+          source="app/build/outputs/apk/$variant/app-$variant.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$source"
+          mkdir -p dist
+          cp "$source" "dist/dashcam-connector-$variant.apk"
+          echo "variant=$variant" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dashcam-connector-${{ steps.apk.outputs.variant }}-${{ github.sha }}
+          path: 'dist/*.apk'
+          if-no-files-found: error

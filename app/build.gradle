@@ -1,0 +1,60 @@
+plugins {
+    id 'com.android.application'
+}
+
+def keyPath = System.getenv('DASHCAM_KEYSTORE_PATH')
+def storeSecret = System.getenv('DASHCAM_KEYSTORE_PASSWORD')
+def keyName = System.getenv('DASHCAM_KEY_ALIAS')
+def keySecret = System.getenv('DASHCAM_KEY_PASSWORD')
+def canSignRelease = [keyPath, storeSecret, keyName, keySecret].every { it }
+
+android {
+    namespace 'io.github.garnajee.dashcamconnector'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+
+    defaultConfig {
+        applicationId 'io.github.garnajee.dashcamconnector'
+        minSdk 29
+        targetSdk 36
+        versionCode 1
+        versionName '0.1.0'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    if (canSignRelease) {
+        signingConfigs {
+            release {
+                storeFile rootProject.file(keyPath)
+                storePassword storeSecret
+                keyAlias keyName
+                keyPassword keySecret
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            if (canSignRelease) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    def media3 = '1.11.2'
+    implementation 'androidx.annotation:annotation:1.10.0'
+    implementation 'androidx.annotation:annotation-experimental:1.4.1'
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-exoplayer-rtsp:$media3"
+    implementation "androidx.media3:media3-ui:$media3"
+    testImplementation 'junit:junit:4.13.2'
+}

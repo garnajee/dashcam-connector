@@ -1,0 +1,132 @@
+package io.github.garnajee.dashcamconnector;
+
+import org.junit.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.Assert.*;
+
+public final class DashcamClientTest {
+    private static final String PRO_CATALOG = "/?custom=1&cmd=3015";
+    private static final String PRO_LIVE = "/?custom=1&cmd=2019";
+    private static final String MINI_DIR = "/cgi-bin/Config.cgi?action=reardir&property=Event&format=all&from=";
+    private static final String MINI_FIRMWARE = "/cgi-bin/Config.cgi?action=get&property=Camera.menu.FWVersion";
+    private final Map<String, Response> responses = new HashMap<>();
+    private final List<String> queries = new ArrayList<>();
+
+    private record Response(int status, String body, long length) { }
+
+    private DashcamClient client(DashcamClient.Profile model) throws IOException {
+        return new DashcamClient(model, "192.168.9.4:8080", 5000, address -> {
+            queries.add(address.getFile());
+            assertEquals("192.168.9.4", address.getHost());
+            assertEquals(8080, address.getPort());
+            return new FixtureConnection(address, responses.getOrDefault(address.getFile(), new Response(404, "", 0)));
+        });
+    }
+
+    private void serve(String path, String content) {
+        responses.put(path, new Response(200, content, content.getBytes(StandardCharsets.UTF_8).length));
+    }
+
+    @Test public void v2ProCatalogLiveAndDownloadUseObservedRoutes() throws Exception {
+        serve(PRO_CATALOG, "<List><File><Name>V2 01.MP4</Name><FilePath>A:\\DCIM\\V2 01.MP4</FilePath>"
+                + "<FileSize>3</FileSize><Time>2026-12-28</Time></File></List>");
+        serve(PRO_LIVE, "<Function><Status>0</Status><MovieLiveViewLink>rtsp://192.168.9.4/live</MovieLiveViewLink></Function>");
+        serve("/DCIM/V2%2001.MP4", "123");
+        DashcamClient client = client(DashcamClient.Profile.V2_PRO);
+        DashcamClient.Recording item = client.listRecordings(null, null).get(0);
+        assertEquals("DCIM/V2 01.MP4", item.path());
+        assertEquals("V2 01.MP4", item.name());
+        assertEquals(3L, item.sizeBytes());
+        assertEquals("2026-12-28", item.time());
+        assertEquals("rtsp://192.168.9.4/live", client.streamUrl(null).toString());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        client.download(item, bytes, (received, total) -> assertEquals(3, total), () -> false);
+        assertArrayEquals("123".getBytes(StandardCharsets.UTF_8), bytes.toByteArray());
+        assertEquals(Arrays.asList(PRO_CATALOG, PRO_LIVE, "/DCIM/V2%2001.MP4"), queries);
+    }
+
+    @Test public void v2MiniPagesAndKeepsSingleUrlEncoding() throws Exception {
+        serve(MINI_DIR + "0&count=20", "<Directory><amount>2</amount><file><name>/SD/Test%20x.mp4</name></file></Directory>");
+        serve(MINI_DIR + "1&count=20", "<Directory><amount>2</amount><file><name>/SD/2.mp4</name></file></Directory>");
+        serve("/SD/Test%20x.mp4", "camera data");
+        DashcamClient client = client(DashcamClient.Profile.V2_MINI);
+        List<DashcamClient.Recording> files = client.listRecordings(DashcamClient.Channel.REAR, DashcamClient.Kind.EVENT);
+        assertEquals(2, files.size());
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        client.download(files.get(0), bytes, (received, total) -> {}, () -> false);
+        assertEquals("camera data", bytes.toString("UTF-8"));
+        assertEquals(Arrays.asList(MINI_DIR + "0&count=20", MINI_DIR + "1&count=20", "/SD/Test%20x.mp4"), queries);
+    }
+
+    @Test public void v2MiniStreamSelectsChannelAndRefusesModeChange() throws Exception {
+        serve(MINI_FIRMWARE, "<Camera.Menu.FWVersion>V2@000</Camera.Menu.FWVersion>");
+        DashcamClient client = client(DashcamClient.Profile.V2_MINI);
+        assertEquals("rtsp://192.168.9.4/liveRTSP/av4", client.streamUrl(null).toString());
+        assertEquals("rtsp://192.168.9.4/liveRTSP/av5", client.streamUrl(DashcamClient.Channel.REAR).toString());
+        serve(MINI_FIRMWARE, "Camera.Menu.FWVersion=V2|" + "0".repeat(26) + "1\n");
+        assertEquals("unsupported_stream", assertThrows(DashcamClient.CameraException.class,
+                () -> client.streamUrl(null)).code());
+    }
+
+    @Test public void rejectsDtdAndRedirect() throws Exception {
+        serve(PRO_CATALOG, "<!DOCTYPE Test [<!ENTITY file 'recording'>]><Test><FilePath>&file;</FilePath></Test>");
+        DashcamClient client = client(DashcamClient.Profile.V2_PRO);
+        assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class,
+                () -> client.listRecordings(null, null)).code());
+        responses.put(PRO_CATALOG, new Response(302, "", 0));
+        assertEquals("http_error", assertThrows(DashcamClient.CameraException.class,
+                () -> client.listRecordings(null, null)).code());
+    }
+
+    @Test public void detectsTruncatedAndCancelledDownloads() throws Exception {
+        responses.put("/clip.mp4", new Response(200, "abc", 10));
+        DashcamClient client = client(DashcamClient.Profile.V2_PRO);
+        var item = new DashcamClient.Recording("clip.mp4", "clip.mp4", 10, "");
+        var output = new ByteArrayOutputStream();
+        assertEquals("incomplete_download", assertThrows(DashcamClient.CameraException.class,
+                () -> client.download(item, output, (received, total) -> {}, () -> false)).code());
+        assertThrows(InterruptedIOException.class,
+                () -> client.download(item, new ByteArrayOutputStream(), (received, total) -> fail(), () -> true));
+    }
+
+    @Test public void rejectsStalledCatalog() throws Exception {
+        String duplicate = "<Directory><amount>2</amount><file><name>/SD/same.mp4</name></file></Directory>";
+        serve(MINI_DIR + "0&count=20", duplicate);
+        serve(MINI_DIR + "1&count=20", duplicate);
+        DashcamClient client = client(DashcamClient.Profile.V2_MINI);
+        assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class,
+                () -> client.listRecordings(DashcamClient.Channel.REAR, DashcamClient.Kind.EVENT)).code());
+        assertEquals(2, queries.size());
+    }
+
+    private static final class FixtureConnection extends HttpURLConnection {
+        final Response response;
+        FixtureConnection(URL url, Response response) { super(url); this.response = response; }
+        @Override public void connect() { }
+        @Override public void disconnect() { }
+        @Override public boolean usingProxy() { return false; }
+        @Override public int getResponseCode() {
+            assertEquals("GET", getRequestMethod());
+            assertFalse(getInstanceFollowRedirects());
+            return response.status();
+        }
+        @Override public long getContentLengthLong() { return response.length(); }
+        @Override public InputStream getInputStream() {
+            return new ByteArrayInputStream(response.body().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+}

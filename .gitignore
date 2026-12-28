@@ -1,0 +1,16 @@
+.DS_Store
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+.signing/
+.gradle/
+.gradle-user/
+local.properties
+**/build/
+.idea/
+*.iml
+__pycache__/
+*.py[cod]
+workspace/
