@@ -21,6 +21,10 @@ import static org.junit.Assert.*;
 public final class DashcamClientTest {
     private static final String PRO_CATALOG = "/?custom=1&cmd=3015";
     private static final String PRO_LIVE = "/?custom=1&cmd=2019";
+    private static final String VD1_RECORD_MODE = "/?custom=1&cmd=3001&par=1";
+    private static final String VD1_PLAYBACK_MODE = "/?custom=1&cmd=3001&par=2";
+    private static final String VD1_ENABLE_RTSP = "/?custom=1&cmd=2015&par=1";
+    private static final String VD1_DISABLE_RTSP = "/?custom=1&cmd=2015&par=0";
     private static final String MINI_DIR = "/cgi-bin/Config.cgi?action=reardir&property=Event&format=all&from=";
     private static final String MINI_FIRMWARE = "/cgi-bin/Config.cgi?action=get&property=Camera.menu.FWVersion";
     private final Map<String, Response> responses = new HashMap<>();
@@ -206,7 +210,8 @@ public final class DashcamClientTest {
                 + "<File><FilePath>A:\\Baseus\\EMR\\rear clip.mp4</FilePath>"
                 + "<FileType>1</FileType><FileFlag>0</FileFlag></File></List>");
         serve("/Baseus/EMR/rear%20clip.mp4", "dashcam recording");
-        serve("/?custom=1&cmd=2015&par=1", "<Function><Status>0</Status></Function>");
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
+        serve(VD1_ENABLE_RTSP, "<Function><Cmd>2015</Cmd><Status>0</Status></Function>");
         serve(PRO_LIVE, "<Function><Status>0</Status><MovieLiveViewLink>rtsp://192.168.9.4/live</MovieLiveViewLink></Function>");
         var client = client(DashcamClient.Profile.VD1_PRO_4K);
         List<DashcamClient.Recording> events = client.listRecordings(DashcamClient.Channel.REAR, DashcamClient.Kind.EVENT);
@@ -216,7 +221,45 @@ public final class DashcamClientTest {
         client.download(events.get(0), output, (received, total) -> {}, () -> false);
         assertEquals("dashcam recording", output.toString("UTF-8"));
         assertEquals("rtsp://192.168.9.4/live", client.streamUrl(null).toString());
-        assertEquals(Arrays.asList(PRO_CATALOG, "/Baseus/EMR/rear%20clip.mp4", "/?custom=1&cmd=2015&par=1", PRO_LIVE), queries);
+        assertEquals(List.of(PRO_CATALOG, "/Baseus/EMR/rear%20clip.mp4", VD1_RECORD_MODE, VD1_ENABLE_RTSP, PRO_LIVE),
+                queries);
+    }
+
+    @Test public void vd1LiveQueriesTheUrlAfterAnExplicitModeStatus() throws Exception {
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>-1</Status></Function>");
+        serve(VD1_ENABLE_RTSP, "<Function><Cmd>2015</Cmd><Status>0</Status></Function>");
+        serve(PRO_LIVE, "<Function><Cmd>2019</Cmd><Status>0</Status>"
+                + "<MovieLiveViewLink>rtsp://192.168.9.4:8554/live</MovieLiveViewLink></Function>");
+
+        assertEquals("rtsp://192.168.9.4:8554/live",
+                client(DashcamClient.Profile.VD1_PRO_4K).streamUrl(null).toASCIIString());
+        assertEquals(List.of(VD1_RECORD_MODE, VD1_ENABLE_RTSP, PRO_LIVE), queries);
+    }
+
+    @Test public void vd1LiveStopsAtAMissingAcknowledgementOrHttpFailure() throws Exception {
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
+        serve(VD1_ENABLE_RTSP, "<Function><Cmd>2015</Cmd></Function>");
+        DashcamClient client = client(DashcamClient.Profile.VD1_PRO_4K);
+
+        assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class,
+                () -> client.streamUrl(null)).code());
+        assertEquals(List.of(VD1_RECORD_MODE, VD1_ENABLE_RTSP), queries);
+
+        queries.clear();
+        responses.put(VD1_RECORD_MODE, new Response(503, "", 0));
+        assertEquals("http_error", assertThrows(DashcamClient.CameraException.class,
+                () -> client.streamUrl(null)).code());
+        assertEquals(List.of(VD1_RECORD_MODE), queries);
+    }
+
+    @Test public void vd1LiveReportsTheStatusFromTheUrlCommand() throws Exception {
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
+        serve(VD1_ENABLE_RTSP, "<Function><Cmd>2015</Cmd><Status>0</Status></Function>");
+        serve(PRO_LIVE, "<Function><Cmd>2019</Cmd><Status>-5</Status></Function>");
+
+        assertEquals("camera_status", assertThrows(DashcamClient.CameraException.class,
+                () -> client(DashcamClient.Profile.VD1_PRO_4K).streamUrl(null)).code());
+        assertEquals(List.of(VD1_RECORD_MODE, VD1_ENABLE_RTSP, PRO_LIVE), queries);
     }
 
     @Test public void vd1PasswordChangeLetsTheFirmwareHandleItsOwnRestart() throws Exception {
@@ -225,6 +268,92 @@ public final class DashcamClientTest {
         var client = client(DashcamClient.Profile.VD1_PRO_4K);
         assertEquals(DashcamClient.WifiPasswordResult.ACKNOWLEDGED, client.changeWifiPassword("Test5678"));
         assertEquals(Arrays.asList(setter), queries);
+    }
+
+    @Test public void vd1TracesStatusesWithoutIncludingCredentialsOrRecordingContent() throws Exception {
+        String setter = "/?custom=1&cmd=3004&str=Test5678";
+        serve(setter, "<Function><Status>0</Status><Detail>private-response</Detail></Function>");
+        List<String> events = new ArrayList<>();
+        List<FixtureConnection> requests = new ArrayList<>();
+        DashcamClient client = new DashcamClient(DashcamClient.Profile.VD1_PRO_4K, "192.168.9.4", 5000,
+                address -> {
+                    var request = new FixtureConnection(address, responses.get(address.getFile()));
+                    requests.add(request);
+                    return request;
+                }, () -> false, (category, details) -> events.add(category + " " + details));
+
+        assertEquals(DashcamClient.WifiPasswordResult.ACKNOWLEDGED, client.changeWifiPassword("Test5678"));
+        assertEquals("zh-CN", requests.get(0).getRequestProperty("Accept-Language"));
+        String report = String.join("\n", events);
+        assertTrue(report.contains("command=3004 http_status=200"));
+        assertTrue(report.contains("camera_status=0"));
+        assertFalse(report.contains("Test5678"));
+        assertFalse(report.contains("private-response"));
+        assertFalse(report.contains("192.168.9.4"));
+    }
+
+    @Test public void vd1NormalCatalogueReportsXmlAndHttpRefusals() throws Exception {
+        DashcamClient client = client(DashcamClient.Profile.VD1_PRO_4K);
+        serve(PRO_CATALOG, "<Function><Cmd>3015</Cmd><Status>-22</Status></Function>");
+        var refusal = assertThrows(DashcamClient.CameraException.class, () -> client.listRecordings(null, null));
+        assertEquals("camera_status", refusal.code());
+        assertEquals("3015", refusal.command());
+        assertEquals(Integer.valueOf(-22), refusal.status());
+        assertEquals(List.of(PRO_CATALOG), queries);
+
+        queries.clear();
+        responses.put(PRO_CATALOG, new Response(403, "", 0));
+        var http = assertThrows(DashcamClient.CameraException.class, () -> client.listRecordings(null, null));
+        assertEquals("http_error", http.code());
+        assertEquals("3015", http.command());
+        assertEquals(Integer.valueOf(403), http.status());
+        assertEquals(List.of(PRO_CATALOG), queries);
+    }
+
+    @Test public void vd1PlaybackCatalogueLoadsTheListBeforeRestoringRecordMode() throws Exception {
+        serveVd1PlaybackTransition();
+        serve(PRO_CATALOG, "<LIST><File><FilePath>A:\\Baseus\\EMR\\rear.mp4</FilePath>"
+                + "<FileType>1</FileType></File></LIST>");
+
+        var recordings = client(DashcamClient.Profile.VD1_PRO_4K)
+                .listRecordingsInPlaybackMode(DashcamClient.Channel.REAR, DashcamClient.Kind.EVENT);
+
+        assertEquals(1, recordings.size());
+        assertEquals("Baseus/EMR/rear.mp4", recordings.get(0).path());
+        assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE, PRO_CATALOG, VD1_RECORD_MODE), queries);
+    }
+
+    @Test public void vd1PlaybackCatalogueRestoresRecordModeAfterCameraRefusal() throws Exception {
+        serveVd1PlaybackTransition();
+        serve(PRO_CATALOG, "<Function><Cmd>3015</Cmd><Status>-22</Status></Function>");
+
+        var refusal = assertThrows(DashcamClient.CameraException.class, () -> client(DashcamClient.Profile.VD1_PRO_4K)
+                .listRecordingsInPlaybackMode(null, null));
+
+        assertEquals("camera_status", refusal.code());
+        assertEquals("3015", refusal.command());
+        assertEquals(Integer.valueOf(-22), refusal.status());
+        assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE, PRO_CATALOG, VD1_RECORD_MODE), queries);
+    }
+
+    @Test public void vd1SurfacesRestorationFailureAndPreservesTheOriginalRefusal() throws Exception {
+        serveVd1PlaybackTransition();
+        serve(PRO_CATALOG, "<Function><Cmd>3015</Cmd><Status>-22</Status></Function>");
+        responses.put(VD1_RECORD_MODE, new Response(503, "", 0));
+
+        var failure = assertThrows(DashcamClient.CameraException.class, () -> client(DashcamClient.Profile.VD1_PRO_4K)
+                .listRecordingsInPlaybackMode(null, null));
+
+        assertEquals("camera_mode_restore_failed", failure.code());
+        var refusal = (DashcamClient.CameraException) failure.getSuppressed()[0];
+        assertEquals(Integer.valueOf(-22), refusal.status());
+        assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE, PRO_CATALOG, VD1_RECORD_MODE), queries);
+    }
+
+    private void serveVd1PlaybackTransition() {
+        serve(VD1_DISABLE_RTSP, "<Function><Cmd>2015</Cmd><Status>0</Status></Function>");
+        serve(VD1_PLAYBACK_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
     }
 
     @Test public void vd1SsidVariantsSelectTheDistinctProfile() {

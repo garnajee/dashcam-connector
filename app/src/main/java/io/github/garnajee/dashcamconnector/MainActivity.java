@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
     private final Set<Recording> selected = new LinkedHashSet<>();
     private boolean selecting;
     private boolean showingIncidents;
+    private boolean vd1PlaybackCatalogue;
     private SharedPreferences settings;
     private CameraWifi wifi;
     private Strings strings;
@@ -101,6 +102,9 @@ public final class MainActivity extends Activity {
     private String priorWifiState;
     private Network priorNetwork;
     private String priorAddress;
+    private Network lastVd1Network;
+    private String lastVd1Address;
+    private long lastVd1Heartbeat;
     private Runnable permissionAction;
     private AtomicBoolean cancellation;
     private boolean busy;
@@ -127,6 +131,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        DiagnosticsLog.initialize(this);
         settings = getSharedPreferences("dashcam", MODE_PRIVATE);
         if (incidentStore == null) incidentStore = new IncidentStore(getNoBackupFilesDir().toPath().resolve("incidents"));
         wifi = CameraWifi.get(this);
@@ -319,6 +324,11 @@ public final class MainActivity extends Activity {
         }
         boolean sourceChanged = !Objects.equals(priorNetwork, network) || !address.equals(priorAddress);
         boolean justConnected = state.equals("wifi_connected") && (sourceChanged || !state.equals(priorWifiState));
+        if (sourceChanged || !state.equals(priorWifiState)) {
+            DiagnosticsLog.record("wifi", "state=" + state + " networkPresent=" + (network != null)
+                    + " profile=" + profile + " automaticAddress=" + host.isEmpty()
+                    + " gatewayPresent=" + (wifi.gateway(network) != null));
+        }
         priorNetwork = network;
         priorAddress = address;
         priorWifiState = state;
@@ -444,13 +454,25 @@ public final class MainActivity extends Activity {
     }
 
     private void showSettingsMenu() {
-        String[] options = profile.hasCameraSettings()
-                ? labels("app_settings", "camera_settings", "wifi_password_change")
-                : labels("app_settings", "wifi_password_change");
+        String[] keys = profile == Profile.VD1_PRO_4K
+                ? new String[]{"app_settings", "camera_settings", "wifi_password_change", "sd_playback_mode", "diagnostics"}
+                : profile.hasCameraSettings()
+                ? new String[]{"app_settings", "camera_settings", "wifi_password_change", "diagnostics"}
+                : new String[]{"app_settings", "wifi_password_change", "diagnostics"};
+        String[] options = labels(keys);
         new AlertDialog.Builder(this).setTitle(strings.text("settings")).setItems(options, (dialog, selected) -> {
-            if (selected == 0) showSettings();
-            else if (profile.hasCameraSettings() && selected == 1) loadCameraSettings();
-            else showWifiPassword();
+            switch (keys[selected]) {
+                case "app_settings" -> showSettings();
+                case "camera_settings" -> loadCameraSettings();
+                case "wifi_password_change" -> showWifiPassword();
+                case "sd_playback_mode" -> {
+                    if (showingIncidents) switchCatalogue(false);
+                    confirmSdPlayback(() -> loadCatalog(true));
+                }
+                case "diagnostics" -> startActivity(new Intent(this, DiagnosticsActivity.class)
+                        .putExtra(DiagnosticsActivity.EXTRA_LANGUAGE, language));
+                default -> { }
+            }
         }).setNegativeButton(strings.text("cancel"), null).show();
     }
 
@@ -639,6 +661,7 @@ public final class MainActivity extends Activity {
 
     private void resetCatalog() {
         recordings = Collections.emptyList();
+        vd1PlaybackCatalogue = false;
         selecting = false;
         selected.clear();
         adapter.notifyDataSetChanged();
@@ -646,11 +669,26 @@ public final class MainActivity extends Activity {
     }
 
     private void loadCatalog() {
+        loadCatalog(false);
+    }
+
+    private void loadCatalog(boolean playbackMode) {
         Channel selected = catalogueChannel();
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
+        boolean vd1 = profile == Profile.VD1_PRO_4K;
         String address = shownHost();
         work("loading", (client, network, cancelled) -> {
-            List<Recording> result = client.listRecordings(selected, category);
+            List<Recording> result;
+            try {
+                result = playbackMode ? client.listRecordingsInPlaybackMode(selected, category)
+                        : client.listRecordings(selected, category);
+            } catch (CameraException exception) {
+                if (!vd1 || playbackMode || !exception.code().equals("camera_status") || cancelled.get()) throw exception;
+                return () -> {
+                    listStatus.setText(cameraError(exception));
+                    confirmSdPlayback(() -> loadCatalog(true));
+                };
+            }
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 if (!Objects.equals(network, wifi.network()) || !address.equals(shownHost())) {
@@ -659,12 +697,19 @@ public final class MainActivity extends Activity {
                     return;
                 }
                 recordings = result;
+                vd1PlaybackCatalogue = playbackMode;
                 adapter.notifyDataSetChanged();
                 updateControls();
                 list.setSelection(0);
                 listStatus.setText(result.isEmpty() ? strings.text("catalog_empty") : strings.text("catalog_count", result.size()));
             };
         });
+    }
+
+    private void confirmSdPlayback(Runnable action) {
+        new AlertDialog.Builder(this).setTitle(strings.text("sd_playback_mode"))
+                .setMessage(strings.text("sd_playback_prompt")).setNegativeButton(strings.text("cancel"), null)
+                .setPositiveButton(strings.text("continue_action"), (dialog, which) -> action.run()).show();
     }
 
     private void capturePhoto() {
@@ -768,7 +813,7 @@ public final class MainActivity extends Activity {
     private void saveSelectedIncidents() {
         List<Recording> batch = List.copyOf(selected);
         if (batch.isEmpty()) return;
-        work("download_start", (client, network, cancelled) -> {
+        workWithSdPlayback("download_start", (client, network, cancelled) -> {
             List<Recording> saved = new ArrayList<>();
             int failed = 0;
             for (int i = 0; i < batch.size() && !cancelled.get(); i++) {
@@ -806,28 +851,44 @@ public final class MainActivity extends Activity {
     }
 
     private void watchRecording(Recording item) {
+        boolean playbackMode = vd1PlaybackCatalogue;
+        Runnable start = () -> openRecording(item, playbackMode);
+        if (playbackMode) confirmSdPlayback(start);
+        else start.run();
+    }
+
+    private void openRecording(Recording item, boolean playbackMode) {
+        String cameraHost = shownHost();
         work("recording_connecting", (client, network, cancelled) -> {
             URI address = client.recordingUri(item);
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("catalog_count", recordings.size()));
-                openPlayer(address.toASCIIString(), network, item.name());
+                openPlayer(address.toASCIIString(), network, item.name(), cameraHost, playbackMode);
             };
         });
     }
 
     private void openPlayer(String address, Network network, String title) {
+        openPlayer(address, network, title, addressFor(network), false);
+    }
+
+    private void openPlayer(String address, Network network, String title, String controlHost, boolean sdPlayback) {
         Intent player = new Intent(this, LiveActivity.class)
                 .putExtra(LiveActivity.EXTRA_URL, address)
                 .putExtra(LiveActivity.EXTRA_LANGUAGE, language)
                 .putExtra(LiveActivity.EXTRA_NETWORK, network)
                 .putExtra(LiveActivity.EXTRA_TIMEOUT, timeout * 1000);
+        if (network != null && profile == Profile.VD1_PRO_4K) {
+            player.putExtra(LiveActivity.EXTRA_VD1_CONTROL_HOST, controlHost)
+                    .putExtra(LiveActivity.EXTRA_SD_PLAYBACK, sdPlayback);
+        }
         if (title != null) player.putExtra(LiveActivity.EXTRA_RECORDING, true).putExtra(LiveActivity.EXTRA_TITLE, title);
         startActivity(player);
     }
 
     private void download(Recording item) {
-        work("download_start", (client, network, cancelled) -> {
+        workWithSdPlayback("download_start", (client, network, cancelled) -> {
             String filename = item.path().substring(item.path().lastIndexOf('/') + 1);
             filename = Uri.decode(filename).replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_");
             if (filename.isEmpty() || filename.equals(".") || filename.equals("..")) filename = "recording";
@@ -907,23 +968,48 @@ public final class MainActivity extends Activity {
         work(status, true, action);
     }
 
+    private void workWithSdPlayback(String status, Work action) {
+        if (vd1PlaybackCatalogue) {
+            confirmSdPlayback(() -> work(status, (client, network, cancelled) ->
+                    client.withVd1PlaybackMode(() -> action.perform(client, network, cancelled))));
+        } else {
+            work(status, action);
+        }
+    }
+
     private void work(String status, boolean cancellable, Work action) {
         if (busy) return;
         Network network = wifi.network();
         if (network == null) {
+            DiagnosticsLog.record("operation", "name=" + status + " result=no_wifi");
             message("wifi_required");
             return;
         }
         AtomicBoolean token = new AtomicBoolean();
+        Profile selectedProfile = profile;
+        String selectedAddress = addressFor(network);
         DashcamClient client;
         try {
-            client = new DashcamClient(profile, addressFor(network), timeout * 1000,
-                    url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), token::get);
+            client = new DashcamClient(selectedProfile, selectedAddress, timeout * 1000,
+                    url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), token::get,
+                    DiagnosticsLog::record);
         } catch (CameraException exception) {
+            DiagnosticsLog.record("operation", "name=" + status + " result=" + exception.code());
             message(exception.code());
             return;
         }
-        runWork(status, cancellable, "network_error", token, cancelled -> action.perform(client, network, cancelled));
+        runWork(status, cancellable, "network_error", token, cancelled -> {
+            if (selectedProfile == Profile.VD1_PRO_4K) {
+                boolean identify = !network.equals(lastVd1Network) || !selectedAddress.equals(lastVd1Address);
+                if (identify || SystemClock.elapsedRealtime() - lastVd1Heartbeat >= 10_000) {
+                    client.checkVd1Link(identify);
+                    lastVd1Network = network;
+                    lastVd1Address = selectedAddress;
+                    lastVd1Heartbeat = SystemClock.elapsedRealtime();
+                }
+            }
+            return action.perform(client, network, cancelled);
+        });
     }
 
     private void runWork(String status, boolean cancellable, String ioError, BackgroundWork action) {
@@ -939,14 +1025,23 @@ public final class MainActivity extends Activity {
         listStatus.setText(strings.text(status));
         updateControls();
         io.execute(() -> {
+            long start = SystemClock.elapsedRealtime();
+            String result = "success";
+            DiagnosticsLog.record("operation", "name=" + status + " phase=start");
             Runnable completion;
             try {
                 completion = action.perform(token);
             } catch (CameraException exception) {
-                completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : exception.code()));
+                result = exception.code();
+                boolean restoreFailed = exception.code().equals("camera_mode_restore_failed");
+                completion = () -> listStatus.setText(token.get() && !restoreFailed
+                        ? strings.text("cancelled") : cameraError(exception));
             } catch (IOException | SecurityException exception) {
+                result = exception.getClass().getSimpleName();
                 completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : ioError));
             }
+            DiagnosticsLog.record("operation", "name=" + status + " result=" + (token.get() ? "cancelled" : result)
+                    + " elapsedMs=" + (SystemClock.elapsedRealtime() - start));
             Runnable outcome = completion;
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
@@ -956,6 +1051,14 @@ public final class MainActivity extends Activity {
                 outcome.run();
             });
         });
+    }
+
+    private String cameraError(CameraException exception) {
+        if (exception.status() != null && exception.command() != null) {
+            String key = exception.code().equals("http_error") ? "http_status_detail" : "camera_status_detail";
+            return strings.text(key, exception.command(), exception.status());
+        }
+        return strings.text(exception.code());
     }
 
     private final class RecordingsAdapter extends BaseAdapter {

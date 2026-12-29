@@ -17,6 +17,7 @@
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true"
         tools:targetApi="33">
+        <activity android:name=".DiagnosticsActivity" android:exported="false" />
         <activity android:name=".LiveActivity" android:exported="false"
             android:configChanges="keyboardHidden|orientation|screenSize" />
         <activity android:name=".MainActivity" android:exported="true"

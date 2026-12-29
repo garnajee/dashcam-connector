@@ -9,6 +9,8 @@ The **Baseus VD1 Pro 4K** profile is for the PrimeTrip VD1 Pro, model C01198. Th
 
 The profile separates the front and rear channels. When you select the **Event** filter, the catalogue shows files in `Baseus/EMR`. The VD1 Pro manual describes a voice command that triggers emergency recording. A Wi-Fi command to lock a clip that was already recorded has yet to be verified. You can download a copy to the phone, or save it privately in **Incidents**. [VD1 Pro manual, controls and emergency recordings](https://device.report/manual/19254993) · [Incidents](Features.md#incidents-and-event-recordings)
 
+If the firmware declines the catalogue request in video mode, open **Settings → SD card playback mode**. The app asks before switching because playback mode can pause recording. It requests video mode again when the operation ends or you close the player. If the camera does not acknowledge the switch back, check whether it is recording. Use **Settings → Diagnostics** to copy or share a report. [Troubleshooting](Troubleshooting.md#report-an-issue)
+
 The app shows video resolution, clip length, and microphone settings when the camera reports them. Change the password in **Settings → Change Wi-Fi password**. After confirming, reconnect the phone if the camera restarts its network. [Camera Wi-Fi guide](Camera-Wi-Fi.md)
 
 The implementation follows the HTTP and RTSP traffic paths observed in the CarRecord SDK of the Baseus 2.19.0 app. Tests simulate the SDK’s responses. Transfer speed, live playback, and password changes still need verification on a physical VD1 Pro.

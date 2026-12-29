@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
@@ -16,6 +17,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.OptIn;
 import androidx.media3.common.MediaItem;
@@ -33,9 +35,15 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.ui.PlayerView;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.net.Proxy;
 import java.util.Arrays;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.OkHttpClient;
 
@@ -47,6 +55,8 @@ public final class LiveActivity extends Activity {
     static final String EXTRA_RECORDING = "recording";
     static final String EXTRA_TITLE = "recording_title";
     static final String EXTRA_TIMEOUT = "network_timeout";
+    static final String EXTRA_VD1_CONTROL_HOST = "vd1_control_host";
+    static final String EXTRA_SD_PLAYBACK = "sd_playback";
 
     private Strings strings;
     private Uri source;
@@ -61,6 +71,12 @@ public final class LiveActivity extends Activity {
     private OkHttpClient http;
     private boolean recording;
     private boolean local;
+    private String controlHost;
+    private boolean sdPlayback;
+    private ScheduledExecutorService cameraWorker;
+    private ScheduledFuture<?> heartbeat;
+    private DashcamClient sdClient;
+    private AtomicBoolean sdRequest;
     private boolean scrubbing;
     private boolean wasPlaying = true;
     private long position;
@@ -75,8 +91,12 @@ public final class LiveActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        DiagnosticsLog.initialize(this);
         strings = new Strings(this, getIntent().getStringExtra(EXTRA_LANGUAGE));
         recording = getIntent().getBooleanExtra(EXTRA_RECORDING, false);
+        controlHost = getIntent().getStringExtra(EXTRA_VD1_CONTROL_HOST);
+        sdPlayback = controlHost != null && getIntent().getBooleanExtra(EXTRA_SD_PLAYBACK, false);
+        if (controlHost != null) cameraWorker = Executors.newSingleThreadScheduledExecutor();
         if (state != null) {
             position = state.getLong("position");
             wasPlaying = state.getBoolean("playing", true);
@@ -130,8 +150,8 @@ public final class LiveActivity extends Activity {
             }
         });
         retry = button("live_retry", () -> {
-            if (!local) network = CameraWifi.get(this).network();
-            startPlayback();
+            if (!local && controlHost == null) network = CameraWifi.get(this).network();
+            preparePlayback();
         });
         Button close = button("live_close", this::finish);
         buttons.addView(toggle, new LinearLayout.LayoutParams(0, -2, 1));
@@ -152,13 +172,94 @@ public final class LiveActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        startPlayback();
+        preparePlayback();
+        Network selected = network;
+        if (cameraWorker != null && selected != null) {
+            heartbeat = cameraWorker.scheduleWithFixedDelay(() -> {
+                if (sdPlayback && sdClient == null) return;
+                try {
+                    cameraClient(selected, new AtomicBoolean()).checkVd1Link(false);
+                } catch (IOException | SecurityException exception) {
+                    DiagnosticsLog.record("camera_mode", "command=3016 result=" + DashcamClient.failureCode(exception));
+                }
+            }, 10, 10, TimeUnit.SECONDS);
+        }
     }
 
     @Override protected void onStop() {
         rememberPosition();
         release();
+        if (heartbeat != null) {
+            heartbeat.cancel(false);
+            heartbeat = null;
+        }
+        if (sdPlayback) {
+            if (sdRequest != null) sdRequest.set(true);
+            cameraWorker.execute(this::restoreCameraMode);
+        }
         super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (cameraWorker != null) cameraWorker.shutdown();
+        super.onDestroy();
+    }
+
+    private void preparePlayback() {
+        if (!sdPlayback) {
+            startPlayback();
+            return;
+        }
+        Network selected = network;
+        if (selected == null) {
+            error();
+            return;
+        }
+        if (sdRequest != null) sdRequest.set(true);
+        AtomicBoolean request = new AtomicBoolean();
+        sdRequest = request;
+        retry.setVisibility(View.GONE);
+        status.setVisibility(View.VISIBLE);
+        status.setText(strings.text("sd_playback_mode"));
+        cameraWorker.execute(() -> {
+            String failure = null;
+            if (!request.get() && sdClient == null) {
+                try {
+                    sdClient = cameraClient(selected, request);
+                    sdClient.beginVd1PlaybackMode();
+                } catch (IOException | SecurityException exception) {
+                    failure = DashcamClient.failureCode(exception);
+                    restoreCameraMode();
+                }
+            }
+            String result = failure;
+            runOnUiThread(() -> {
+                if (request.get() || isDestroyed()) return;
+                if (result == null) startPlayback();
+                else {
+                    error();
+                    status.setText(strings.text(result.equals("camera_status") ? result : "recording_error"));
+                }
+            });
+        });
+    }
+
+    private DashcamClient cameraClient(Network selected, AtomicBoolean request) throws DashcamClient.CameraException {
+        return new DashcamClient(DashcamClient.Profile.VD1_PRO_4K, controlHost, playbackTimeout(),
+                url -> (HttpURLConnection) selected.openConnection(url, Proxy.NO_PROXY),
+                request::get, DiagnosticsLog::record);
+    }
+
+    private void restoreCameraMode() {
+        if (sdClient == null) return;
+        try {
+            sdClient.endVd1PlaybackMode();
+        } catch (IOException | SecurityException exception) {
+            runOnUiThread(() -> Toast.makeText(getApplicationContext(),
+                    strings.text("camera_mode_restore_failed"), Toast.LENGTH_LONG).show());
+        } finally {
+            sdClient = null;
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -177,8 +278,12 @@ public final class LiveActivity extends Activity {
 
     private void startPlayback() {
         release();
+        long start = SystemClock.elapsedRealtime();
+        String mode = local ? "local" : recording ? "http" : "rtsp";
+        DiagnosticsLog.record("playback", "mode=" + mode + " phase=start networkPresent=" + (network != null));
         String scheme = recording ? "http" : "rtsp";
         if (source == null || (!local && (!scheme.equalsIgnoreCase(source.getScheme()) || network == null))) {
+            DiagnosticsLog.record("playback", "mode=" + mode + " result=invalid_source_or_network");
             error();
             return;
         }
@@ -195,6 +300,8 @@ public final class LiveActivity extends Activity {
         surface.setPlayer(player);
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int state) {
+                DiagnosticsLog.record("playback", "mode=" + mode + " state=" + state
+                        + " elapsedMs=" + (SystemClock.elapsedRealtime() - start));
                 if (state == Player.STATE_READY) status.setVisibility(View.GONE);
                 else if (state == Player.STATE_BUFFERING) {
                     status.setText(strings.text(recording ? "recording_connecting" : "live_connecting"));
@@ -208,8 +315,16 @@ public final class LiveActivity extends Activity {
                 toggle.setText(strings.text(playing ? "live_pause" : "live_play"));
             }
             @Override public void onPlayerError(PlaybackException exception) {
+                DiagnosticsLog.record("playback", "mode=" + mode + " code=" + exception.getErrorCodeName()
+                        + " causes=" + DashcamClient.causeTypes(exception)
+                        + " elapsedMs=" + (SystemClock.elapsedRealtime() - start));
                 if (recording) position = player.getCurrentPosition();
                 error();
+                if (sdPlayback) cameraWorker.execute(LiveActivity.this::restoreCameraMode);
+            }
+            @Override public void onRenderedFirstFrame() {
+                DiagnosticsLog.record("playback", "mode=" + mode + " phase=first_frame elapsedMs="
+                        + (SystemClock.elapsedRealtime() - start));
             }
         });
         MediaItem item = MediaItem.fromUri(source);
@@ -218,7 +333,7 @@ public final class LiveActivity extends Activity {
             media = new ProgressiveMediaSource.Factory(FileDataSource::new).createMediaSource(item);
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC);
         } else if (recording) {
-            long timeout = Math.max(1000, Math.min(60000, getIntent().getIntExtra(EXTRA_TIMEOUT, 10000)));
+            int timeout = playbackTimeout();
             http = new OkHttpClient.Builder()
                     .proxy(Proxy.NO_PROXY)
                     .socketFactory(network.getSocketFactory())
@@ -227,6 +342,14 @@ public final class LiveActivity extends Activity {
                     .readTimeout(timeout, TimeUnit.MILLISECONDS)
                     .followRedirects(false)
                     .followSslRedirects(false)
+                    .addInterceptor(chain -> {
+                        long requestStart = SystemClock.elapsedRealtime();
+                        boolean range = chain.request().header("Range") != null;
+                        var response = chain.proceed(chain.request());
+                        DiagnosticsLog.record("media_http", "status=" + response.code() + " range=" + range
+                                + " elapsedMs=" + (SystemClock.elapsedRealtime() - requestStart));
+                        return response;
+                    })
                     .build();
             media = new ProgressiveMediaSource.Factory(new OkHttpDataSource.Factory(http))
                     .setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(2)).createMediaSource(item);
@@ -239,6 +362,10 @@ public final class LiveActivity extends Activity {
         player.prepare();
         player.setPlayWhenReady(wasPlaying);
         if (recording) ui.post(clock);
+    }
+
+    private int playbackTimeout() {
+        return Math.max(1000, Math.min(60_000, getIntent().getIntExtra(EXTRA_TIMEOUT, 10_000)));
     }
 
     private void error() {

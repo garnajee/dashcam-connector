@@ -85,12 +85,23 @@ public final class DashcamClient {
     }
     public interface ConnectionFactory { HttpURLConnection open(URL url) throws IOException; }
     public interface ProgressListener { void onProgress(long received, long total); }
+    interface Trace { void record(String category, String details); }
 
     public static final class CameraException extends IOException {
         private final String code;
+        private final String command;
+        private final Integer status;
         CameraException(String code) { this(code, null); }
-        CameraException(String code, Throwable cause) { super(code, cause); this.code = code; }
+        CameraException(String code, Throwable cause) { this(code, cause, null, null); }
+        CameraException(String code, Throwable cause, String command, Integer status) {
+            super(code, cause);
+            this.code = code;
+            this.command = command;
+            this.status = status;
+        }
         public String code() { return code; }
+        String command() { return command; }
+        Integer status() { return status; }
     }
 
     private final Profile profile;
@@ -98,6 +109,7 @@ public final class DashcamClient {
     private final int timeout;
     private final ConnectionFactory connections;
     private final BooleanSupplier cancelled;
+    private final Trace trace;
 
     public DashcamClient(Profile profile, String authority, int timeoutMilliseconds, ConnectionFactory create)
             throws CameraException {
@@ -106,6 +118,12 @@ public final class DashcamClient {
 
     DashcamClient(Profile profile, String authority, int timeoutMilliseconds, ConnectionFactory create,
                   BooleanSupplier cancelled) throws CameraException {
+        this(profile, authority, timeoutMilliseconds, create, cancelled, (category, details) -> {});
+    }
+
+    DashcamClient(Profile profile, String authority, int timeoutMilliseconds, ConnectionFactory create,
+                  BooleanSupplier cancelled, Trace trace) throws CameraException {
+        this.trace = trace;
         this.profile = profile;
         timeout = timeoutMilliseconds;
         connections = create;
@@ -141,26 +159,47 @@ public final class DashcamClient {
             }
         }
         if (profile == Profile.VD1_PRO_4K) {
-            try {
-                proWrite("/?custom=1&cmd=2015&par=1");
-            } catch (CameraException exception) {
-                // A firmware can already have an active stream and decline another enable request.
-                if (!exception.code().equals("camera_status")) throw exception;
-            }
+            prepareLiveCommand("/?custom=1&cmd=3001&par=1");
+            awaitVd1ModeChange(500);
+            prepareLiveCommand("/?custom=1&cmd=2015&par=1");
         }
-        Catalog xml = xml("/?custom=1&cmd=2019", XmlMode.CONTROL);
-        if (xml.status != null && !xml.status.equals("0")) throw new CameraException("camera_status");
+        String path = "/?custom=1&cmd=2019";
+        Catalog xml = xml(path, XmlMode.CONTROL);
+        verifyCameraStatus(path, xml.status, false);
         try {
             URI address = new URI(xml.live == null ? "" : xml.live);
-            if (!"rtsp".equalsIgnoreCase(address.getScheme()) || !origin.getHost().equalsIgnoreCase(address.getHost())
+            boolean cameraHost = origin.getHost().equalsIgnoreCase(address.getHost());
+            trace.record("stream", "link=" + (xml.live != null && !xml.live.isBlank()) + " addressMatch=" + cameraHost);
+            if (!"rtsp".equalsIgnoreCase(address.getScheme()) || !cameraHost
                     || address.getRawUserInfo() != null || address.getRawFragment() != null
                     || address.getRawAuthority().endsWith(":") || address.getPort() == 0 || address.getPort() > 65535) {
                 throw new CameraException("invalid_response");
             }
+            trace.record("stream", "result=resolved port=" + (address.getPort() < 0 ? 554 : address.getPort()));
             return address;
         } catch (URISyntaxException exception) {
+            trace.record("stream", "result=invalid_uri");
             throw new CameraException("invalid_response", exception);
         }
+    }
+
+    private void prepareLiveCommand(String path) throws IOException {
+        try {
+            proWrite(path);
+        } catch (CameraException exception) {
+            // The camera can already be in this mode. Stream discovery is a separate read.
+            if (!exception.code().equals("camera_status")) throw exception;
+            trace.record("stream", "command=" + commandName(path) + " result=mode_or_stream_declined");
+        }
+    }
+
+    private void awaitVd1ModeChange(long millis) throws InterruptedIOException {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+        }
+        checkCancellation();
     }
 
     private String firmware() throws IOException {
@@ -201,7 +240,7 @@ public final class DashcamClient {
     }
 
     private void proWrite(String path) throws IOException {
-        if (!"0".equals(xml(path, XmlMode.CONTROL).status)) throw new CameraException("camera_status");
+        verifyCameraStatus(path, xml(path, XmlMode.CONTROL).status, true);
     }
 
     private void miniWrite(String path) throws IOException {
@@ -212,7 +251,10 @@ public final class DashcamClient {
 
     public Map<CameraSetting, Integer> cameraSettings() throws IOException {
         if (!profile.hasCameraSettings()) throw new CameraException("unsupported_camera_setting");
-        return xml("/?custom=1&cmd=3014", XmlMode.SETTINGS).settings;
+        String path = "/?custom=1&cmd=3014";
+        Catalog result = xml(path, XmlMode.SETTINGS);
+        verifyCameraStatus(path, result.status, false);
+        return result.settings;
     }
 
     public void setCameraSetting(CameraSetting setting, int value) throws IOException {
@@ -259,7 +301,10 @@ public final class DashcamClient {
         Map<String, Recording> entries = new LinkedHashMap<>();
         if (profile != Profile.V2_MINI) {
             XmlMode catalogue = profile == Profile.VD1_PRO_4K ? XmlMode.VD1 : XmlMode.PRO;
-            for (Recording item : xml("/?custom=1&cmd=3015", catalogue).recordings) {
+            String path = "/?custom=1&cmd=3015";
+            Catalog result = xml(path, catalogue);
+            verifyCameraStatus(path, result.status, false);
+            for (Recording item : result.recordings) {
                 if ((channel == null || item.channel() == channel) && (kind == null || item.kind() == kind)) {
                     entries.putIfAbsent(item.path(), item);
                 }
@@ -286,6 +331,74 @@ public final class DashcamClient {
                 return new ArrayList<>(entries.values());
             }
             if (count == 0) throw new CameraException("invalid_response");
+        }
+    }
+
+    List<Recording> listRecordingsInPlaybackMode(Channel channel, Kind kind) throws IOException {
+        return withVd1PlaybackMode(() -> listRecordings(channel, kind));
+    }
+
+    <T> T withVd1PlaybackMode(PlaybackWork<T> action) throws IOException {
+        Throwable failure = null;
+        try {
+            beginVd1PlaybackMode();
+            return action.run();
+        } catch (IOException | RuntimeException exception) {
+            failure = exception;
+            throw exception;
+        } finally {
+            try {
+                endVd1PlaybackMode();
+            } catch (IOException exception) {
+                if (failure != null) exception.addSuppressed(failure);
+                throw exception;
+            }
+        }
+    }
+
+    interface PlaybackWork<T> { T run() throws IOException; }
+
+    void beginVd1PlaybackMode() throws IOException {
+        if (profile != Profile.VD1_PRO_4K) throw new CameraException("invalid_response");
+        prepareLiveCommand("/?custom=1&cmd=2015&par=0");
+        proWrite("/?custom=1&cmd=3001&par=2");
+        awaitVd1ModeChange(800);
+    }
+
+    void endVd1PlaybackMode() throws IOException {
+        if (profile != Profile.VD1_PRO_4K) return;
+        // Restore the camera even if this activity's transfer was cancelled or interrupted.
+        boolean interrupted = Thread.interrupted();
+        try {
+            new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 3000), connections, () -> false, trace)
+                    .proWrite("/?custom=1&cmd=3001&par=1");
+            trace.record("camera_mode", "mode=video result=restored");
+        } catch (IOException exception) {
+            trace.record("camera_mode", "mode=video result=restore_failed causes=" + causeTypes(exception));
+            throw new CameraException("camera_mode_restore_failed", exception);
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    void checkVd1Link(boolean identify) throws InterruptedIOException {
+        if (profile != Profile.VD1_PRO_4K) return;
+        try {
+            DashcamClient quick = new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 1500),
+                    connections, cancelled, trace);
+            if (identify) quick.checkVd1LinkCommand("/?custom=1&cmd=8025");
+            quick.checkVd1LinkCommand("/?custom=1&cmd=3016");
+        } catch (CameraException impossible) {
+            trace.record("camera_mode", "result=invalid_origin");
+        }
+    }
+
+    private void checkVd1LinkCommand(String path) throws InterruptedIOException {
+        try {
+            verifyCameraStatus(path, xml(path, XmlMode.CONTROL).status, false);
+        } catch (IOException exception) {
+            checkCancellation();
+            trace.record("camera_mode", "command=" + commandName(path) + " result=" + failureCode(exception));
         }
     }
 
@@ -325,6 +438,8 @@ public final class DashcamClient {
                 return;
             } catch (RetryableDownload failure) {
                 checkDownloadCancellation(cancelled);
+                trace.record("download", "attempt=" + attempt + " bytes=" + state.received
+                        + " result=" + failureCode(failure.error) + " causes=" + causeTypes(failure.error));
                 if (attempt == MAX_DOWNLOAD_ATTEMPTS || (state.received > 0 && state.etag == null)) {
                     throw failure.error;
                 }
@@ -336,6 +451,7 @@ public final class DashcamClient {
     private void transfer(URI address, long catalogSize, OutputStream output, ProgressListener progress,
                           BooleanSupplier cancelled, byte[] buffer, DownloadState state) throws IOException {
         boolean resuming = state.received > 0;
+        long start = System.nanoTime();
         HttpURLConnection connection;
         try {
             connection = open(address);
@@ -354,6 +470,8 @@ public final class DashcamClient {
                 throw retryableNetworkFailure(error, state.received);
             }
             checkDownloadCancellation(cancelled);
+            trace.record("download", "http_status=" + status + " range=" + resuming + " length="
+                    + connection.getContentLengthLong() + " elapsedMs=" + elapsedMs(start));
             if (status == 408 || status == 429 || status == 500 || status == 502 || status == 503 || status == 504) {
                 throw new RetryableDownload(new CameraException("http_error"));
             }
@@ -388,6 +506,7 @@ public final class DashcamClient {
             if (state.received == 0 || (state.total >= 0 && state.received != state.total)) {
                 throw new RetryableDownload(new CameraException("incomplete_download"));
             }
+            trace.record("download", "result=success bytes=" + state.received + " elapsedMs=" + elapsedMs(start));
         } finally {
             connection.disconnect();
         }
@@ -499,25 +618,38 @@ public final class DashcamClient {
         connection.setInstanceFollowRedirects(false);
         connection.setUseCaches(false);
         connection.setRequestProperty("Accept-Encoding", "identity");
+        String query = address.getRawQuery();
+        if (profile == Profile.VD1_PRO_4K && query != null && query.startsWith("custom=1&cmd=")) {
+            connection.setRequestProperty("Accept-Language", "zh-CN");
+        }
         return connection;
-    }
-
-    private static void verifyStatus(HttpURLConnection connection) throws IOException {
-        if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) throw new CameraException("http_error");
     }
 
     private interface Body<T> { T read(InputStream input) throws IOException; }
 
     private <T> T request(String path, long limit, Body<T> consumer) throws IOException {
-        HttpURLConnection connection = open(path);
+        String command = commandName(path);
+        long start = System.nanoTime();
+        HttpURLConnection connection = null;
+        trace.record("http", "command=" + command + " phase=start");
         try {
-            verifyStatus(connection);
-            if (connection.getContentLengthLong() > limit) throw new CameraException("invalid_response");
+            connection = open(path);
+            int status = connection.getResponseCode();
+            long length = connection.getContentLengthLong();
+            trace.record("http", "command=" + command + " http_status=" + status
+                    + " responseType=" + responseType(connection.getContentType())
+                    + " length=" + length + " elapsedMs=" + elapsedMs(start));
+            if (status != HttpURLConnection.HTTP_OK) throw new CameraException("http_error", null, command, status);
+            if (length > limit) throw new CameraException("invalid_response");
             try (InputStream input = new BoundedInput(connection.getInputStream(), limit, cancelled)) {
                 return consumer.read(input);
             }
+        } catch (IOException exception) {
+            trace.record("http", "command=" + command + " result=" + failureCode(exception)
+                    + " causes=" + causeTypes(exception) + " elapsedMs=" + elapsedMs(start));
+            throw exception;
         } finally {
-            connection.disconnect();
+            if (connection != null) connection.disconnect();
         }
     }
 
@@ -531,7 +663,71 @@ public final class DashcamClient {
     }
 
     private Catalog xml(String path, XmlMode mode) throws IOException {
-        return request(path, MAX_XML_BYTES, input -> parse(input, mode));
+        Catalog result = request(path, MAX_XML_BYTES, input -> parse(input, mode));
+        String status = safeStatus(result.status);
+        String statusField = status.equals("missing") || status.equals("invalid") ? " declaredStatus=" : " camera_status=";
+        trace.record("xml", "command=" + commandName(path) + " xmlRoot=" + result.root
+                + statusField + status + " count=" + result.recordings.size()
+                + " link=" + (result.live != null && !result.live.isBlank()));
+        return result;
+    }
+
+    private static String responseType(String contentType) {
+        if (contentType == null) return "missing";
+        String mediaType = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return switch (mediaType) {
+            case "text/xml", "application/xml" -> "xml";
+            case "text/html" -> "html";
+            case "application/json" -> "json";
+            case "text/plain" -> "text";
+            default -> "other";
+        };
+    }
+
+    private void verifyCameraStatus(String path, String value, boolean required) throws CameraException {
+        if (value == null && !required) return;
+        String command = commandName(path);
+        String status = safeStatus(value);
+        if (status.equals("missing") || status.equals("invalid")) {
+            throw new CameraException("invalid_response", null, command, null);
+        }
+        int numeric = Integer.parseInt(status);
+        if (numeric != 0) throw new CameraException("camera_status", null, command, numeric);
+    }
+
+    private static String safeStatus(String value) {
+        if (value == null) return "missing";
+        try {
+            return Integer.toString(Integer.parseInt(value));
+        } catch (NumberFormatException exception) {
+            return "invalid";
+        }
+    }
+
+    private static String commandName(String path) {
+        if (path.startsWith(ONEED)) return "oneed";
+        String prefix = "/?custom=1&cmd=";
+        if (!path.startsWith(prefix)) return "other";
+        int end = path.indexOf('&', prefix.length());
+        String command = path.substring(prefix.length(), end == -1 ? path.length() : end);
+        return command.matches("[0-9]{4}") ? command : "other";
+    }
+
+    static String failureCode(Throwable error) {
+        return error instanceof CameraException problem ? problem.code() : error.getClass().getSimpleName();
+    }
+
+    static String causeTypes(Throwable error) {
+        StringBuilder types = new StringBuilder();
+        for (int i = 0; i < 5 && error != null; i++, error = error.getCause()) {
+            if (i > 0) types.append('.');
+            types.append(error.getClass().getSimpleName());
+        }
+        return types.toString();
+    }
+
+    private static long elapsedMs(long start) {
+        return (System.nanoTime() - start) / 1_000_000;
     }
 
     private static Catalog parse(InputStream input, XmlMode mode) throws IOException {
@@ -605,6 +801,7 @@ public final class DashcamClient {
         String settingCommand;
         String settingValue;
         String rootText;
+        String root;
         int total = -1;
         boolean totalPresent;
         int depth;
@@ -636,11 +833,18 @@ public final class DashcamClient {
         @Override public void startElement(String uri, String local, String qualified, org.xml.sax.Attributes attributes)
                 throws SAXException {
             if (++depth > 64) throw new SAXException("XML nesting limit");
+            if (depth == 1) {
+                root = switch (local) {
+                    case "Function", "FileList", "LISTALL", "Response", "MovieLiveViewLink" -> local;
+                    default -> "other";
+                };
+            }
             if (depth == 2) rootHasChildren = true;
             boolean field = switch (mode) {
                 case CONTROL -> depth == 1 || local.equals("Status") || local.equals("MovieLiveViewLink")
                         || local.toLowerCase(Locale.ROOT).endsWith("fwversion");
-                case PRO, VD1 -> local.equals("Name") || local.equals("FilePath") || local.equals("FileSize")
+                case PRO, VD1 -> (depth == 2 && local.equals("Status"))
+                        || local.equals("Name") || local.equals("FilePath") || local.equals("FileSize")
                         || local.equals("Time") || local.equals("FileFlag") || local.equals("FileType");
                 case MINI -> (depth == 2 && local.equals("amount"))
                         || (depth == 3 && (local.equals("name") || local.equals("size") || local.equals("time")));
@@ -673,7 +877,8 @@ public final class DashcamClient {
                         if (local.equals("Cmd")) settingCommand = value;
                         if (local.equals("Status")) settingValue = value;
                     } else {
-                        setRecordingField(local, value);
+                        if (local.equals("Status")) status = value;
+                        else setRecordingField(local, value);
                     }
                 }
                 if (((mode == XmlMode.PRO || mode == XmlMode.VD1) && local.equals("File"))
@@ -689,6 +894,7 @@ public final class DashcamClient {
         }
 
         private void completeSetting() {
+            if ("3014".equals(settingCommand)) status = settingValue;
             if (settingCommand != null && settingValue != null) {
                 for (CameraSetting setting : CameraSetting.values()) {
                     if (!settingCommand.equals(Integer.toString(setting.command))) continue;
