@@ -252,6 +252,27 @@ public final class DashcamClientTest {
         assertEquals(List.of(VD1_RECORD_MODE), queries);
     }
 
+    @Test public void vd1DoesNotContinueTheLiveSequenceAfterTheObservedModeRefusal() throws Exception {
+        serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>-22</Status></Function>");
+        var client = client(DashcamClient.Profile.VD1_PRO_4K);
+
+        var refusal = assertThrows(DashcamClient.CameraException.class, () -> client.streamUrl(null));
+        assertEquals("3001", refusal.command());
+        assertEquals(Integer.valueOf(-22), refusal.status());
+        assertEquals(List.of(VD1_RECORD_MODE), queries);
+    }
+
+    @Test public void vd1UsesTheStockHeartbeatBeforeCameraCommandsWithoutRequiringItsAck() throws Exception {
+        String heartbeat = "/?custom=1&cmd=3016";
+        responses.put(heartbeat, new Response(503, "", 0));
+        serve("/?custom=1&cmd=2017", "<Function><Cmd>2017</Cmd><Status>0</Status></Function>");
+        var client = client(DashcamClient.Profile.VD1_PRO_4K);
+
+        client.sendVd1Heartbeat();
+        client.capturePhoto();
+        assertEquals(List.of(heartbeat, "/?custom=1&cmd=2017"), queries);
+    }
+
     @Test public void vd1LiveReportsTheStatusFromTheUrlCommand() throws Exception {
         serve(VD1_RECORD_MODE, "<Function><Cmd>3001</Cmd><Status>0</Status></Function>");
         serve(VD1_ENABLE_RTSP, "<Function><Cmd>2015</Cmd><Status>0</Status></Function>");
@@ -372,6 +393,25 @@ public final class DashcamClientTest {
         assertEquals("3015", refusal.command());
         assertEquals(Integer.valueOf(-22), refusal.status());
         assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE, PRO_CATALOG, VD1_RECORD_MODE), queries);
+    }
+
+    @Test public void vd1DoesNotRestoreVideoAfterAnExplicitPlaybackModeRefusal() throws Exception {
+        serveVd1PlaybackTransition();
+        serve(VD1_PLAYBACK_MODE, "<Function><Cmd>3001</Cmd><Status>-22</Status></Function>");
+        var refusal = assertThrows(DashcamClient.CameraException.class, () -> client(DashcamClient.Profile.VD1_PRO_4K)
+                .listRecordingsInPlaybackMode(null, null));
+        assertEquals("camera_status", refusal.code());
+        assertEquals(Integer.valueOf(-22), refusal.status());
+        assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE), queries);
+    }
+
+    @Test public void vd1WillRestoreVideoWhenThePlaybackModeResponseWasLost() throws Exception {
+        serveVd1PlaybackTransition();
+        responses.put(VD1_PLAYBACK_MODE, new Response(503, "", 0));
+        var failure = assertThrows(DashcamClient.CameraException.class, () -> client(DashcamClient.Profile.VD1_PRO_4K)
+                .listRecordingsInPlaybackMode(null, null));
+        assertEquals("http_error", failure.code());
+        assertEquals(List.of(VD1_DISABLE_RTSP, VD1_PLAYBACK_MODE, VD1_RECORD_MODE), queries);
     }
 
     @Test public void vd1SurfacesRestorationFailureAndPreservesTheOriginalRefusal() throws Exception {

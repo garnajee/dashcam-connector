@@ -57,6 +57,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 
@@ -81,7 +84,10 @@ public final class MainActivity extends Activity {
     private static final String[] LANGUAGES = {Strings.SYSTEM, Strings.FRENCH, Strings.ENGLISH};
     private static IncidentStore incidentStore;
 
+    private static final long VD1_HEARTBEAT_MS = 10_000;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService heartbeatWorker = Executors.newSingleThreadScheduledExecutor();
+    private final Object heartbeatLock = new Object();
     private final Runnable wifiListener = this::networkChanged;
     private List<Recording> recordings = Collections.emptyList();
     private List<Clip> incidents = Collections.emptyList();
@@ -106,6 +112,8 @@ public final class MainActivity extends Activity {
     private String priorAddress;
     private List<Vd1Route> priorVd1Routes = List.of();
     private volatile VerifiedVd1 verifiedVd1;
+    private ScheduledFuture<?> foregroundHeartbeat;
+    private volatile SentHeartbeat lastHeartbeat;
     private Runnable permissionAction;
     private AtomicBoolean cancellation;
     private boolean busy;
@@ -145,6 +153,7 @@ public final class MainActivity extends Activity {
         super.onStart();
         wifi.setListener(wifiListener);
         networkChanged();
+        foregroundHeartbeat = heartbeatWorker.scheduleAtFixedRate(this::maintainVd1Link, 0, 1, TimeUnit.SECONDS);
     }
 
     @Override protected void onResume() {
@@ -153,6 +162,10 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        if (foregroundHeartbeat != null) {
+            foregroundHeartbeat.cancel(false);
+            foregroundHeartbeat = null;
+        }
         wifi.clearListener(wifiListener);
         super.onStop();
     }
@@ -160,6 +173,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         if (cancellation != null) cancellation.set(true);
         io.shutdownNow();
+        heartbeatWorker.shutdownNow();
         permissionAction = null;
         super.onDestroy();
     }
@@ -687,18 +701,9 @@ public final class MainActivity extends Activity {
         Kind category = profile == Profile.V2_MINI ? kind : proKind;
         boolean vd1 = profile == Profile.VD1_PRO_4K;
         String address = shownHost();
-        work("loading", (client, network, cancelled) -> {
-            List<Recording> result;
-            try {
-                result = playbackMode ? client.listRecordingsInPlaybackMode(selected, category)
-                        : client.listRecordings(selected, category);
-            } catch (CameraException exception) {
-                if (!vd1 || playbackMode || !exception.code().equals("camera_status") || cancelled.get()) throw exception;
-                return () -> {
-                    listStatus.setText(cameraError(exception));
-                    confirmSdPlayback(() -> loadCatalog(true));
-                };
-            }
+        work(playbackMode ? "sd_playback_mode" : "loading", (client, network, cancelled) -> {
+            List<Recording> result = playbackMode ? client.listRecordingsInPlaybackMode(selected, category)
+                    : client.listRecordings(selected, category);
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 Vd1Route route = vd1 ? wifi.vd1Routes(host).stream()
@@ -790,7 +795,7 @@ public final class MainActivity extends Activity {
         list.setSelection(0);
         updateControls();
         if (toIncidents) {
-            runWork("loading", false, "incidents_storage_error", cancelled -> loadIncidents());
+            runWork("incidents_loading", false, "incidents_storage_error", cancelled -> loadIncidents());
         } else {
             listStatus.setText(recordings.isEmpty() ? strings.text("catalog_hint")
                     : strings.text("catalog_count", recordings.size()));
@@ -822,7 +827,7 @@ public final class MainActivity extends Activity {
                 .setMessage(strings.text("incident_delete_confirm"))
                 .setNegativeButton(strings.text("cancel"), null)
                 .setPositiveButton(strings.text("delete_incident"), (dialog, which) ->
-                        runWork("loading", false, "incidents_storage_error", cancelled -> {
+                        runWork("incidents_loading", false, "incidents_storage_error", cancelled -> {
                             incidentStore.delete(clip);
                             return loadIncidents();
                         }))
@@ -901,6 +906,10 @@ public final class MainActivity extends Activity {
         if (network != null && profile == Profile.VD1_PRO_4K) {
             player.putExtra(LiveActivity.EXTRA_VD1_CONTROL_HOST, controlHost)
                     .putExtra(LiveActivity.EXTRA_SD_PLAYBACK, sdPlayback);
+            SentHeartbeat last = lastHeartbeat;
+            if (last != null && last.route().matches(network, controlHost)) {
+                player.putExtra(LiveActivity.EXTRA_VD1_HEARTBEAT_SENT_AT, last.sentAt());
+            }
         }
         if (title != null) player.putExtra(LiveActivity.EXTRA_RECORDING, true).putExtra(LiveActivity.EXTRA_TITLE, title);
         startActivity(player);
@@ -1002,6 +1011,7 @@ public final class MainActivity extends Activity {
     }
 
     private record VerifiedVd1(Vd1Route route, long checkedAt) { }
+    private record SentHeartbeat(Vd1Route route, long sentAt) { }
 
     private void work(String status, boolean cancellable, Vd1Route required, Work action) {
         if (busy) return;
@@ -1034,6 +1044,7 @@ public final class MainActivity extends Activity {
             Vd1Route route = verifyVd1Route(candidates, timeoutMs, cancelled);
             DashcamClient client = cameraClient(selectedProfile, route.address(), route.network(), timeoutMs, cancelled);
             try {
+                sendVd1HeartbeatIfDue(route, client);
                 return action.perform(client, route.network(), cancelled);
             } catch (IOException exception) {
                 if (!(exception instanceof CameraException problem) || "http_error".equals(problem.code())) {
@@ -1042,6 +1053,33 @@ public final class MainActivity extends Activity {
                 throw exception;
             }
         });
+    }
+
+    private void maintainVd1Link() {
+        VerifiedVd1 last = verifiedVd1;
+        if (last == null) return;
+        Vd1Route route = last.route();
+        if (!isVd1HeartbeatDue(route, SystemClock.elapsedRealtime())) return;
+        try {
+            sendVd1HeartbeatIfDue(route,
+                    cameraClient(Profile.VD1_PRO_4K, route.address(), route.network(), 4000, new AtomicBoolean()));
+        } catch (IOException | SecurityException exception) {
+            DiagnosticsLog.record("camera_mode", "command=3016 result=" + DashcamClient.failureCode(exception));
+        }
+    }
+
+    private void sendVd1HeartbeatIfDue(Vd1Route route, DashcamClient client) throws InterruptedIOException {
+        synchronized (heartbeatLock) {
+            long now = SystemClock.elapsedRealtime();
+            if (!isVd1HeartbeatDue(route, now)) return;
+            lastHeartbeat = new SentHeartbeat(route, now);
+            client.sendVd1Heartbeat();
+        }
+    }
+
+    private boolean isVd1HeartbeatDue(Vd1Route route, long now) {
+        SentHeartbeat last = lastHeartbeat;
+        return last == null || !route.equals(last.route()) || now - last.sentAt() >= VD1_HEARTBEAT_MS;
     }
 
     private static DashcamClient cameraClient(Profile model, String address, Network network, int timeoutMs,
@@ -1101,8 +1139,13 @@ public final class MainActivity extends Activity {
             } catch (CameraException exception) {
                 result = exception.code();
                 boolean restoreFailed = exception.code().equals("camera_mode_restore_failed");
-                completion = () -> listStatus.setText(token.get() && !restoreFailed
-                        ? strings.text("cancelled") : cameraError(exception));
+                completion = () -> {
+                    listStatus.setText(token.get() && !restoreFailed ? strings.text("cancelled") : cameraError(exception));
+                    if (!token.get() && profile == Profile.VD1_PRO_4K
+                            && "loading".equals(status) && canOfferVd1Playback(exception)) {
+                        confirmSdPlayback(() -> loadCatalog(true));
+                    }
+                };
             } catch (IOException | SecurityException exception) {
                 result = exception.getClass().getSimpleName();
                 completion = () -> listStatus.setText(strings.text(token.get() ? "cancelled" : ioError));
@@ -1118,6 +1161,12 @@ public final class MainActivity extends Activity {
                 outcome.run();
             });
         });
+    }
+
+    private static boolean canOfferVd1Playback(CameraException exception) {
+        if (!"3015".equals(exception.command())) return false;
+        return ("camera_status".equals(exception.code()) && !Integer.valueOf(-22).equals(exception.status()))
+                || ("http_error".equals(exception.code()) && Integer.valueOf(404).equals(exception.status()));
     }
 
     private String cameraError(CameraException exception) {

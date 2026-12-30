@@ -125,6 +125,7 @@
   "exit_selection": "Fin de sélection",
   "save_incidents": "Garder en incident (%d)",
   "incidents_empty": "Aucun incident enregistré. Sélectionnez des vidéos dans le catalogue pour en garder une copie sur ce téléphone.",
+  "incidents_loading": "Ouverture des incidents enregistrés…",
   "incidents_count": "%d sur ce téléphone",
   "incidents_storage_error": "Impossible d’ouvrir ou de mettre à jour le dossier Incidents.",
   "incident_on_phone": "Copie privée sur ce téléphone, lisible hors connexion.",

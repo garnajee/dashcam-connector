@@ -223,6 +223,11 @@ final class DiagnosticsLog {
     private static boolean allowedField(String key, String value) {
         return switch (key) {
             case "http_status", "camera_status", "sdk" -> STATUS.matcher(value).matches();
+            case "rtsp_status" -> value.length() == 3 && value.chars().allMatch(c -> c >= '0' && c <= '9');
+            case "rtsp_method" -> switch (value) {
+                case "OPTIONS", "DESCRIBE", "SETUP", "PLAY", "PAUSE", "TEARDOWN", "GET_PARAMETER", "SET_PARAMETER" -> true;
+                default -> false;
+            };
             case "causes" -> CAUSES.matcher(value).matches();
             case "version" -> VERSION.matcher(value).matches();
             case "profile", "operation", "code", "result", "status", "reason", "stage", "channel",

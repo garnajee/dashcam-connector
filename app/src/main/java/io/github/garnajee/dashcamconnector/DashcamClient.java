@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
 import javax.xml.parsers.ParserConfigurationException;
 import javax.xml.parsers.SAXParserFactory;
 
-/** Read-only HTTP interface shared by the catalog, downloader and live screen. */
+/** Local HTTP interface shared by camera controls, the catalogue and the players. */
 public final class DashcamClient {
     private static final long MAX_XML_BYTES = 32L * 1024 * 1024;
     private static final int PAGE_SIZE = 20;
@@ -110,6 +110,7 @@ public final class DashcamClient {
     private final ConnectionFactory connections;
     private final BooleanSupplier cancelled;
     private final Trace trace;
+    private boolean videoRestorePending;
 
     public DashcamClient(Profile profile, String authority, int timeoutMilliseconds, ConnectionFactory create)
             throws CameraException {
@@ -188,7 +189,9 @@ public final class DashcamClient {
             proWrite(path);
         } catch (CameraException exception) {
             // The camera can already be in this mode. Stream discovery is a separate read.
-            if (!exception.code().equals("camera_status")) throw exception;
+            if (!exception.code().equals("camera_status") || Integer.valueOf(-22).equals(exception.status())) {
+                throw exception;
+            }
             trace.record("stream", "command=" + commandName(path) + " result=mode_or_stream_declined");
         }
     }
@@ -361,16 +364,24 @@ public final class DashcamClient {
     void beginVd1PlaybackMode() throws IOException {
         if (profile != Profile.VD1_PRO_4K) throw new CameraException("invalid_response");
         prepareLiveCommand("/?custom=1&cmd=2015&par=0");
-        proWrite("/?custom=1&cmd=3001&par=2");
+        checkCancellation();
+        videoRestorePending = true;
+        try {
+            proWrite("/?custom=1&cmd=3001&par=2");
+        } catch (CameraException exception) {
+            if (exception.code().equals("camera_status")) videoRestorePending = false;
+            throw exception;
+        }
         awaitVd1ModeChange(800);
     }
 
     void endVd1PlaybackMode() throws IOException {
-        if (profile != Profile.VD1_PRO_4K) return;
+        if (!videoRestorePending) return;
+        videoRestorePending = false;
         // Restore the camera even if this activity's transfer was cancelled or interrupted.
         boolean interrupted = Thread.interrupted();
         try {
-            new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 3000), connections, () -> false, trace)
+            new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 8000), connections, () -> false, trace)
                     .proWrite("/?custom=1&cmd=3001&par=1");
             trace.record("camera_mode", "mode=video result=restored");
         } catch (IOException exception) {

@@ -125,6 +125,7 @@
   "exit_selection": "End selection",
   "save_incidents": "Save to Incidents (%d)",
   "incidents_empty": "No incidents saved. Select videos in the camera catalogue to keep copies on this phone.",
+  "incidents_loading": "Opening saved incidents…",
   "incidents_count": "%d saved on this phone",
   "incidents_storage_error": "The Incidents folder could not be opened or updated.",
   "incident_on_phone": "Private copy on this phone. You can watch it offline.",
