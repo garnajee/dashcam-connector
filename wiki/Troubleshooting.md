@@ -14,7 +14,7 @@
 
 ## Report an issue
 
-Open **Settings → Diagnostics** and tap **Clear**, then reproduce the failure. Return to **Diagnostics** and tap **Copy** or **Share**. Include the camera firmware version if you know it and describe the action that failed.
+Open **Settings → Diagnostics** and tap **Clear**, then reproduce the failure. Return to **Diagnostics** and tap **Export .txt** to save the complete report as an attachment. Use **Copy** or **Share** if you prefer text. Include the camera firmware version if you know it and describe the action that failed.
 
 The local history shows Wi-Fi state, the command number, HTTP and camera status codes, transfer results, and player events. It excludes credentials, SSIDs, URLs, filenames, and recording content. The app keeps the history in private storage and shares it only when you choose.
 

@@ -68,6 +68,7 @@ import io.github.garnajee.dashcamconnector.DashcamClient.Profile;
 import io.github.garnajee.dashcamconnector.DashcamClient.Recording;
 import io.github.garnajee.dashcamconnector.DashcamClient.WifiPasswordResult;
 import io.github.garnajee.dashcamconnector.IncidentStore.Clip;
+import io.github.garnajee.dashcamconnector.CameraWifi.Vd1Route;
 
 public final class MainActivity extends Activity {
     private static final int NAVY = 0xff101c31;
@@ -88,6 +89,7 @@ public final class MainActivity extends Activity {
     private boolean selecting;
     private boolean showingIncidents;
     private boolean vd1PlaybackCatalogue;
+    private Vd1Route catalogueVd1Route;
     private SharedPreferences settings;
     private CameraWifi wifi;
     private Strings strings;
@@ -102,9 +104,8 @@ public final class MainActivity extends Activity {
     private String priorWifiState;
     private Network priorNetwork;
     private String priorAddress;
-    private Network lastVd1Network;
-    private String lastVd1Address;
-    private long lastVd1Heartbeat;
+    private List<Vd1Route> priorVd1Routes = List.of();
+    private volatile VerifiedVd1 verifiedVd1;
     private Runnable permissionAction;
     private AtomicBoolean cancellation;
     private boolean busy;
@@ -314,23 +315,31 @@ public final class MainActivity extends Activity {
         String networkName = wifi.ssid();
         Network network = wifi.network();
         String address = addressFor(network);
+        boolean vd1 = profile == Profile.VD1_PRO_4K;
+        List<Vd1Route> vd1Routes = vd1 ? wifi.vd1Routes(host) : List.of();
+        VerifiedVd1 last = verifiedVd1;
+        if (last != null && !vd1Routes.contains(last.route())) verifiedVd1 = null;
+        boolean networkPresent = vd1 ? !vd1Routes.isEmpty() : network != null;
         if (state.equals("wifi_connected") && networkName != null) {
             wifiLabel.setText(strings.text("wifi_named", networkName));
             if (!state.equals(priorWifiState)) settings.edit().putString("last_ssid", networkName).apply();
-        } else if (state.equals("wifi_idle") && network != null) {
+        } else if (state.equals("wifi_idle") && networkPresent) {
             wifiLabel.setText(strings.text("wifi_system_ready"));
         } else {
             wifiLabel.setText(strings.text(state));
         }
-        boolean sourceChanged = !Objects.equals(priorNetwork, network) || !address.equals(priorAddress);
+        boolean sourceChanged = vd1 ? !vd1Routes.equals(priorVd1Routes)
+                : !Objects.equals(priorNetwork, network) || !address.equals(priorAddress);
         boolean justConnected = state.equals("wifi_connected") && (sourceChanged || !state.equals(priorWifiState));
         if (sourceChanged || !state.equals(priorWifiState)) {
-            DiagnosticsLog.record("wifi", "state=" + state + " networkPresent=" + (network != null)
+            DiagnosticsLog.record("wifi", "state=" + state + " networkPresent=" + networkPresent
                     + " profile=" + profile + " automaticAddress=" + host.isEmpty()
+                    + " count=" + vd1Routes.size()
                     + " gatewayPresent=" + (wifi.gateway(network) != null));
         }
         priorNetwork = network;
         priorAddress = address;
+        priorVd1Routes = vd1Routes;
         priorWifiState = state;
         if (sourceChanged) resetCatalog();
         updateControls();
@@ -662,6 +671,7 @@ public final class MainActivity extends Activity {
     private void resetCatalog() {
         recordings = Collections.emptyList();
         vd1PlaybackCatalogue = false;
+        catalogueVd1Route = null;
         selecting = false;
         selected.clear();
         adapter.notifyDataSetChanged();
@@ -691,13 +701,16 @@ public final class MainActivity extends Activity {
             }
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
-                if (!Objects.equals(network, wifi.network()) || !address.equals(shownHost())) {
+                Vd1Route route = vd1 ? wifi.vd1Routes(host).stream()
+                        .filter(candidate -> candidate.matches(network, client.authority())).findFirst().orElse(null) : null;
+                if (vd1 ? route == null : !Objects.equals(network, wifi.network()) || !address.equals(shownHost())) {
                     resetCatalog();
                     updateControls();
                     return;
                 }
                 recordings = result;
                 vd1PlaybackCatalogue = playbackMode;
+                catalogueVd1Route = route;
                 adapter.notifyDataSetChanged();
                 updateControls();
                 list.setSelection(0);
@@ -726,7 +739,7 @@ public final class MainActivity extends Activity {
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("live_ready"));
-                openPlayer(address.toASCIIString(), network, null);
+                openPlayer(address.toASCIIString(), network, null, client.authority(), false);
             };
         });
     }
@@ -745,7 +758,13 @@ public final class MainActivity extends Activity {
         return profile.defaultHost;
     }
 
-    private String shownHost() { return addressFor(wifi.network()); }
+    private String shownHost() {
+        VerifiedVd1 last = verifiedVd1;
+        if (profile == Profile.VD1_PRO_4K && last != null && wifi.vd1Routes(host).contains(last.route())) {
+            return last.route().address();
+        }
+        return addressFor(wifi.network());
+    }
 
     private void showRecording(Recording item) {
         AlertDialog.Builder menu = new AlertDialog.Builder(this).setTitle(item.name()).setMessage(item.path())
@@ -852,19 +871,19 @@ public final class MainActivity extends Activity {
 
     private void watchRecording(Recording item) {
         boolean playbackMode = vd1PlaybackCatalogue;
-        Runnable start = () -> openRecording(item, playbackMode);
+        Vd1Route route = catalogueVd1Route;
+        Runnable start = () -> openRecording(item, playbackMode, route);
         if (playbackMode) confirmSdPlayback(start);
         else start.run();
     }
 
-    private void openRecording(Recording item, boolean playbackMode) {
-        String cameraHost = shownHost();
-        work("recording_connecting", (client, network, cancelled) -> {
+    private void openRecording(Recording item, boolean playbackMode, Vd1Route route) {
+        work("recording_connecting", true, route, (client, network, cancelled) -> {
             URI address = client.recordingUri(item);
             if (cancelled.get()) throw new InterruptedIOException();
             return () -> {
                 listStatus.setText(strings.text("catalog_count", recordings.size()));
-                openPlayer(address.toASCIIString(), network, item.name(), cameraHost, playbackMode);
+                openPlayer(address.toASCIIString(), network, item.name(), client.authority(), playbackMode);
             };
         });
     }
@@ -969,47 +988,95 @@ public final class MainActivity extends Activity {
     }
 
     private void workWithSdPlayback(String status, Work action) {
+        Vd1Route required = catalogueVd1Route;
         if (vd1PlaybackCatalogue) {
-            confirmSdPlayback(() -> work(status, (client, network, cancelled) ->
+            confirmSdPlayback(() -> work(status, true, required, (client, network, cancelled) ->
                     client.withVd1PlaybackMode(() -> action.perform(client, network, cancelled))));
         } else {
-            work(status, action);
+            work(status, true, required, action);
         }
     }
 
     private void work(String status, boolean cancellable, Work action) {
+        work(status, cancellable, null, action);
+    }
+
+    private record VerifiedVd1(Vd1Route route, long checkedAt) { }
+
+    private void work(String status, boolean cancellable, Vd1Route required, Work action) {
         if (busy) return;
         Network network = wifi.network();
-        if (network == null) {
+        Profile selectedProfile = profile;
+        List<Vd1Route> routes = selectedProfile == Profile.VD1_PRO_4K ? wifi.vd1Routes(host) : List.of();
+        if (selectedProfile == Profile.VD1_PRO_4K && required != null) {
+            if (!routes.contains(required)) {
+                resetCatalog();
+                updateControls();
+                message("vd1_camera_missing");
+                return;
+            }
+            routes = List.of(required);
+        }
+        if (selectedProfile == Profile.VD1_PRO_4K ? routes.isEmpty() : network == null) {
             DiagnosticsLog.record("operation", "name=" + status + " result=no_wifi");
             message("wifi_required");
             return;
         }
         AtomicBoolean token = new AtomicBoolean();
-        Profile selectedProfile = profile;
         String selectedAddress = addressFor(network);
-        DashcamClient client;
-        try {
-            client = new DashcamClient(selectedProfile, selectedAddress, timeout * 1000,
-                    url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), token::get,
-                    DiagnosticsLog::record);
-        } catch (CameraException exception) {
-            DiagnosticsLog.record("operation", "name=" + status + " result=" + exception.code());
-            message(exception.code());
-            return;
-        }
+        int timeoutMs = timeout * 1000;
+        List<Vd1Route> candidates = routes;
         runWork(status, cancellable, "network_error", token, cancelled -> {
-            if (selectedProfile == Profile.VD1_PRO_4K) {
-                boolean identify = !network.equals(lastVd1Network) || !selectedAddress.equals(lastVd1Address);
-                if (identify || SystemClock.elapsedRealtime() - lastVd1Heartbeat >= 10_000) {
-                    client.checkVd1Link(identify);
-                    lastVd1Network = network;
-                    lastVd1Address = selectedAddress;
-                    lastVd1Heartbeat = SystemClock.elapsedRealtime();
-                }
+            if (selectedProfile != Profile.VD1_PRO_4K) {
+                return action.perform(cameraClient(selectedProfile, selectedAddress, network, timeoutMs, cancelled),
+                        network, cancelled);
             }
-            return action.perform(client, network, cancelled);
+            Vd1Route route = verifyVd1Route(candidates, timeoutMs, cancelled);
+            DashcamClient client = cameraClient(selectedProfile, route.address(), route.network(), timeoutMs, cancelled);
+            try {
+                return action.perform(client, route.network(), cancelled);
+            } catch (IOException exception) {
+                if (!(exception instanceof CameraException problem) || "http_error".equals(problem.code())) {
+                    verifiedVd1 = null;
+                }
+                throw exception;
+            }
         });
+    }
+
+    private static DashcamClient cameraClient(Profile model, String address, Network network, int timeoutMs,
+                                               AtomicBoolean cancelled) throws CameraException {
+        return new DashcamClient(model, address, timeoutMs,
+                url -> (HttpURLConnection) network.openConnection(url, Proxy.NO_PROXY), cancelled::get,
+                DiagnosticsLog::record);
+    }
+
+    private Vd1Route verifyVd1Route(List<Vd1Route> routes, int timeoutMs, AtomicBoolean cancelled) throws IOException {
+        VerifiedVd1 last = verifiedVd1;
+        if (last != null && routes.contains(last.route())) {
+            if (SystemClock.elapsedRealtime() - last.checkedAt() < 15_000) return last.route();
+            routes = new ArrayList<>(routes);
+            routes.remove(last.route());
+            routes.add(0, last.route());
+        }
+        verifiedVd1 = null;
+        int attempt = 0;
+        for (Vd1Route route : routes) {
+            if (cancelled.get() || Thread.currentThread().isInterrupted()) throw new InterruptedIOException();
+            attempt++;
+            DiagnosticsLog.record("camera_route", "attempt=" + attempt + " hostSource=" + route.source() + " phase=start");
+            try {
+                cameraClient(Profile.VD1_PRO_4K, route.address(), route.network(), timeoutMs, cancelled).verifyVd1Identity();
+                verifiedVd1 = new VerifiedVd1(route, SystemClock.elapsedRealtime());
+                DiagnosticsLog.record("camera_route", "attempt=" + attempt + " hostSource=" + route.source() + " result=verified");
+                return route;
+            } catch (IOException exception) {
+                if (cancelled.get() || Thread.currentThread().isInterrupted()) throw exception;
+                DiagnosticsLog.record("camera_route", "attempt=" + attempt + " hostSource=" + route.source() + " result="
+                        + DashcamClient.failureCode(exception));
+            }
+        }
+        throw new CameraException("vd1_camera_missing");
     }
 
     private void runWork(String status, boolean cancellable, String ioError, BackgroundWork action) {
@@ -1055,6 +1122,9 @@ public final class MainActivity extends Activity {
 
     private String cameraError(CameraException exception) {
         if (exception.status() != null && exception.command() != null) {
+            if ("2017".equals(exception.command()) && exception.status() == -5) {
+                return strings.text("photo_file_error");
+            }
             String key = exception.code().equals("http_error") ? "http_status_detail" : "camera_status_detail";
             return strings.text(key, exception.command(), exception.status());
         }

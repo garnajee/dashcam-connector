@@ -4,7 +4,7 @@ The **Baseus VD1 Pro 4K** profile is for the PrimeTrip VD1 Pro, model C01198. Th
 
 1. Power on the camera and enable its access point.
 2. In **Wi-Fi**, select its `VD1 Pro 4K-…` network in Android. On Android 13 or later, you can also enter the exact SSID in the app.
-3. Select **Baseus VD1 Pro 4K** under **Settings → App settings**. The automatic address uses the camera Wi-Fi gateway. You can also enter a custom address.
+3. Select **Baseus VD1 Pro 4K** under **Settings → App settings**. The app verifies the camera’s identification response on Wi-Fi before issuing commands. It can use the Wi-Fi gateway, DHCP server or fixed local address, or an address you provide.
 4. Use **Load recordings** to find, watch, or download a clip. Use **Live view** to open the current stream or **Photo** to take a snapshot on the camera.
 
 The profile separates the front and rear channels. When you select the **Event** filter, the catalogue shows files in `Baseus/EMR`. The VD1 Pro manual describes a voice command that triggers emergency recording. A Wi-Fi command to lock a clip that was already recorded has yet to be verified. You can download a copy to the phone, or save it privately in **Incidents**. [VD1 Pro manual, controls and emergency recordings](https://device.report/manual/19254993) · [Incidents](Features.md#incidents-and-event-recordings)

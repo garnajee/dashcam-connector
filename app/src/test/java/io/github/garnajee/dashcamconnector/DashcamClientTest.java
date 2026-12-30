@@ -292,6 +292,44 @@ public final class DashcamClientTest {
         assertFalse(report.contains("192.168.9.4"));
     }
 
+    @Test public void vd1IdentificationRequiresTheDeviceRecordAndNeverLogsItsSerial() throws Exception {
+        String identity = "/?custom=1&cmd=8025";
+        String serial = "PRIVATE-DEVICE-SERIAL";
+        List<String> events = new ArrayList<>();
+        DashcamClient client = new DashcamClient(DashcamClient.Profile.VD1_PRO_4K, "192.168.9.4", 5000,
+                address -> {
+                    queries.add(address.getFile());
+                    return new FixtureConnection(address, responses.get(address.getFile()));
+                }, () -> false, (category, details) -> events.add(details));
+
+        serve(identity, "<Function><Cmd>8025</Cmd><Status>0</Status><Sn>" + serial + "</Sn></Function>");
+        client.verifyVd1Identity();
+        assertTrue(events.stream().anyMatch(event -> event.contains("deviceIdPresent=true")));
+        assertFalse(String.join("\n", events).contains(serial));
+
+        serve(identity, "<Function><Cmd>8025</Cmd><Status>0</Status></Function>");
+        assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class, client::verifyVd1Identity).code());
+        serve(identity, "<Function><Cmd>3012</Cmd><Status>0</Status><Sn>" + serial + "</Sn></Function>");
+        assertEquals("invalid_response", assertThrows(DashcamClient.CameraException.class, client::verifyVd1Identity).code());
+        assertEquals(List.of(identity, identity, identity), queries);
+    }
+
+    @Test public void vd1IdentificationClassifiesTheRedirectWithoutFollowingOrLoggingIt() throws Exception {
+        List<String> events = new ArrayList<>();
+        String target = "//router.example.invalid/login?token=private";
+        DashcamClient client = new DashcamClient(DashcamClient.Profile.VD1_PRO_4K, "192.168.9.4", 5000,
+                address -> {
+                    queries.add(address.getFile());
+                    return new FixtureConnection(address, new Response(302, "", 0), target);
+                }, () -> false, (category, details) -> events.add(details));
+        var exception = assertThrows(DashcamClient.CameraException.class, client::verifyVd1Identity);
+        assertEquals(Integer.valueOf(302), exception.status());
+        assertEquals(List.of("/?custom=1&cmd=8025"), queries);
+        assertTrue(events.contains("command=8025 redirect=other_host"));
+        assertFalse(String.join("\n", events).contains("router.example.invalid"));
+        assertFalse(String.join("\n", events).contains("private"));
+    }
+
     @Test public void vd1NormalCatalogueReportsXmlAndHttpRefusals() throws Exception {
         DashcamClient client = client(DashcamClient.Profile.VD1_PRO_4K);
         serve(PRO_CATALOG, "<Function><Cmd>3015</Cmd><Status>-22</Status></Function>");
@@ -368,7 +406,13 @@ public final class DashcamClientTest {
 
     private static final class FixtureConnection extends HttpURLConnection {
         final Response response;
-        FixtureConnection(URL url, Response response) { super(url); this.response = response; }
+        final String redirect;
+        FixtureConnection(URL url, Response response) { this(url, response, null); }
+        FixtureConnection(URL url, Response response, String redirect) {
+            super(url);
+            this.response = response;
+            this.redirect = redirect;
+        }
         @Override public void connect() { }
         @Override public void disconnect() { }
         @Override public boolean usingProxy() { return false; }
@@ -378,6 +422,7 @@ public final class DashcamClientTest {
             return response.status();
         }
         @Override public long getContentLengthLong() { return response.length(); }
+        @Override public String getHeaderField(String name) { return name.equalsIgnoreCase("Location") ? redirect : null; }
         @Override public InputStream getInputStream() {
             return new ByteArrayInputStream(response.body().getBytes(StandardCharsets.UTF_8));
         }

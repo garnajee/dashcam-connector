@@ -153,5 +153,10 @@
   "continue_action": "Continuer",
   "camera_mode_restore_failed": "La caméra n’a pas confirmé le retour en mode vidéo. Vérifiez qu’elle enregistre.",
   "http_status_detail": "La commande %1$s a reçu le statut HTTP %2$d.",
-  "camera_status_detail": "La caméra a refusé la commande %1$s (statut %2$d)."
+  "camera_status_detail": "La caméra a refusé la commande %1$s (statut %2$d).",
+  "diagnostics_export": "Exporter .txt",
+  "diagnostics_exported": "Fichier de diagnostics enregistré.",
+  "diagnostics_export_error": "Impossible d’enregistrer le fichier de diagnostics.",
+  "vd1_camera_missing": "Impossible d’identifier la caméra. Rejoignez son réseau Wi-Fi VD1 Pro 4K ou saisissez le nom exact du réseau dans l’app.",
+  "photo_file_error": "La caméra signale une erreur de fichier (statut -5). Vérifiez sa carte SD."
 }

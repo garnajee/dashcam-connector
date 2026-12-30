@@ -2,6 +2,7 @@ package io.github.garnajee.dashcamconnector;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.util.AtomicFile;
@@ -11,6 +12,7 @@ import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -96,6 +98,24 @@ final class DiagnosticsLog {
             boolean success = cleared;
             main.execute(() -> complete.accept(success));
         });
+    }
+
+    /** Writes the selected snapshot to the document explicitly created by the user. */
+    void exportTo(Uri document, String snapshot, Consumer<Boolean> complete) {
+        worker.execute(() -> {
+            boolean success = writeDocument(document, snapshot);
+            main.execute(() -> complete.accept(success));
+        });
+    }
+
+    private boolean writeDocument(Uri document, String snapshot) {
+        try (OutputStream output = app.getContentResolver().openOutputStream(document, "wt")) {
+            if (output == null) return false;
+            output.write(snapshot.getBytes(StandardCharsets.UTF_8));
+            return true;
+        } catch (IOException | SecurityException | IllegalArgumentException ignored) {
+            return false;
+        }
     }
 
     private synchronized void enqueue(String entry) {
@@ -210,7 +230,7 @@ final class DiagnosticsLog {
                     "state", "networkPresent", "automaticAddress", "gatewayPresent", "elapsedMs",
                     "range", "length", "command", "port", "addressMatch", "responseType",
                     "declaredStatus", "recorded", "ready", "bytes", "hostSource", "xmlRoot",
-                    "link", "evidence" -> TOKEN.matcher(value).matches();
+                    "link", "evidence", "redirect", "deviceIdPresent" -> TOKEN.matcher(value).matches();
             default -> false;
         };
     }

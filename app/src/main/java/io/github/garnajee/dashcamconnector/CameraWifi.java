@@ -6,6 +6,7 @@ import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.InetAddresses;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -18,17 +19,22 @@ import android.os.Handler;
 import android.os.Looper;
 
 import java.net.Inet4Address;
+import java.net.InetAddress;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 /** Owns the camera request and observes Wi-Fi selected in system settings. */
 final class CameraWifi {
     private static final int CONNECT_TIMEOUT_MS = 60_000;
+    private static final InetAddress VD1_DEFAULT = InetAddresses.parseNumericAddress(DashcamClient.Profile.VD1_PRO_4K.defaultHost);
     private static CameraWifi instance;
 
     private final Application app;
@@ -38,9 +44,11 @@ final class CameraWifi {
     private final List<Runnable> listeners = new ArrayList<>();
     private final Set<Network> observedWifi = new HashSet<>();
     private final Map<Network, String> observedGateways = new HashMap<>();
+    private final Map<Network, LinkProperties> observedLinks = new HashMap<>();
     private ConnectivityManager.NetworkCallback request;
     private Network cameraNetwork;
     private String cameraGateway;
+    private LinkProperties cameraLink;
     private String ssid;
     private String state = "wifi_idle";
 
@@ -101,6 +109,7 @@ final class CameraWifi {
                 if (request != this || network.equals(cameraNetwork)) return;
                 cameraNetwork = network;
                 cameraGateway = null;
+                cameraLink = null;
                 if (!state.equals("wifi_connecting")) update("wifi_connecting");
             }
 
@@ -109,7 +118,8 @@ final class CameraWifi {
                 if (request != this || !network.equals(cameraNetwork)) return;
                 // This snapshot follows onAvailable and already includes the current routes.
                 String gateway = ipv4Gateway(properties);
-                boolean changed = !Objects.equals(cameraGateway, gateway);
+                boolean changed = !Objects.equals(cameraLink, properties);
+                cameraLink = properties;
                 cameraGateway = gateway;
                 if (!state.equals("wifi_connected")) update("wifi_connected");
                 else if (changed) notifyListeners();
@@ -162,8 +172,10 @@ final class CameraWifi {
     private void forgetCameraNetwork() {
         observedWifi.remove(cameraNetwork);
         observedGateways.remove(cameraNetwork);
+        observedLinks.remove(cameraNetwork);
         cameraNetwork = null;
         cameraGateway = null;
+        cameraLink = null;
     }
 
     private void observeSystemWifi() {
@@ -175,7 +187,10 @@ final class CameraWifi {
             public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
                 boolean changed = isWifi(capabilities)
                         ? observedWifi.add(network) : observedWifi.remove(network);
-                if (!observedWifi.contains(network)) observedGateways.remove(network);
+                if (!observedWifi.contains(network)) {
+                    observedGateways.remove(network);
+                    observedLinks.remove(network);
+                }
                 if (changed) notifyListeners();
             }
 
@@ -183,13 +198,15 @@ final class CameraWifi {
             public void onLinkPropertiesChanged(Network network, LinkProperties properties) {
                 if (!observedWifi.contains(network)) return;
                 String gateway = ipv4Gateway(properties);
-                String previous = observedGateways.put(network, gateway);
-                if (ssid == null && !Objects.equals(previous, gateway)) notifyListeners();
+                observedGateways.put(network, gateway);
+                LinkProperties previous = observedLinks.put(network, properties);
+                if (ssid == null && !Objects.equals(previous, properties)) notifyListeners();
             }
 
             @Override
             public void onLost(Network network) {
                 observedGateways.remove(network);
+                observedLinks.remove(network);
                 if (observedWifi.remove(network)) notifyListeners();
             }
         }, main);
@@ -204,6 +221,67 @@ final class CameraWifi {
         if (observedWifi.size() != 1) return null;
         Network wifiNetwork = observedWifi.iterator().next();
         return isWifi(connectivity.getNetworkCapabilities(wifiNetwork)) ? wifiNetwork : null;
+    }
+
+    record Vd1Route(Network network, String address, String source) {
+        boolean matches(Network link, String authority) {
+            return network.equals(link) && address.equals(authority);
+        }
+    }
+
+    List<Vd1Route> vd1Routes(String manualAddress) {
+        if (connectivity == null) return List.of();
+        if (ssid != null) {
+            Network selected = network();
+            return selected == null ? List.of() : vd1Routes(selected, cameraLink, manualAddress);
+        }
+        Network active = connectivity.getActiveNetwork();
+        List<Network> systems = new ArrayList<>(observedWifi);
+        if (active != null && !systems.contains(active)) systems.add(active);
+        Map<Network, Integer> priority = new HashMap<>();
+        for (Network candidate : systems) {
+            NetworkCapabilities capabilities = connectivity.getNetworkCapabilities(candidate);
+            if (!isWifi(capabilities)) continue;
+            int rank = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ? 2 : 0;
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) rank += 2;
+            if (!candidate.equals(active)) rank++;
+            priority.put(candidate, rank);
+        }
+        return priority.keySet().stream()
+                .sorted(Comparator.<Network>comparingInt(priority::get).thenComparingLong(Network::getNetworkHandle))
+                .limit(2)
+                .flatMap(candidate -> {
+                    LinkProperties properties = observedLinks.get(candidate);
+                    if (properties == null) properties = connectivity.getLinkProperties(candidate);
+                    return vd1Routes(candidate, properties, manualAddress).stream();
+                })
+                .limit(6)
+                .collect(Collectors.toList());
+    }
+
+    private static List<Vd1Route> vd1Routes(Network network, LinkProperties properties, String manualAddress) {
+        if (!manualAddress.isEmpty()) return List.of(new Vd1Route(network, manualAddress, "manual"));
+        if (properties == null) return List.of();
+        Map<String, Vd1Route> routes = new LinkedHashMap<>();
+        for (RouteInfo route : properties.getRoutes()) {
+            if (route.isDefaultRoute()) addVd1Route(routes, network, route.getGateway(), "gateway");
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            addVd1Route(routes, network, properties.getDhcpServerAddress(), "dhcp");
+        }
+        for (RouteInfo route : properties.getRoutes()) {
+            if (!route.hasGateway() && !route.isDefaultRoute() && route.getDestination().contains(VD1_DEFAULT)) {
+                addVd1Route(routes, network, VD1_DEFAULT, "fixed");
+                break;
+            }
+        }
+        return new ArrayList<>(routes.values());
+    }
+
+    private static void addVd1Route(Map<String, Vd1Route> routes, Network network, InetAddress address, String source) {
+        if (address instanceof Inet4Address && (address.isSiteLocalAddress() || address.isLinkLocalAddress())) {
+            routes.putIfAbsent(address.getHostAddress(), new Vd1Route(network, address.getHostAddress(), source));
+        }
     }
 
     private static boolean isWifi(NetworkCapabilities capabilities) {

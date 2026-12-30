@@ -381,12 +381,27 @@ public final class DashcamClient {
         }
     }
 
-    void checkVd1Link(boolean identify) throws InterruptedIOException {
+    void verifyVd1Identity() throws IOException {
+        String path = "/?custom=1&cmd=8025";
+        DashcamClient quick = new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 1800),
+                connections, cancelled, trace);
+        Catalog result = quick.xml(path, XmlMode.CONTROL);
+        verifyCameraStatus(path, result.status, true);
+        if (!"Function".equals(result.root) || !result.deviceIdentifierPresent
+                || (result.echoedCommand != null && !"8025".equals(result.echoedCommand))) {
+            throw new CameraException("invalid_response", null, "8025", null);
+        }
+    }
+
+    String authority() {
+        return origin.getRawAuthority();
+    }
+
+    void sendVd1Heartbeat() throws InterruptedIOException {
         if (profile != Profile.VD1_PRO_4K) return;
         try {
-            DashcamClient quick = new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 1500),
+            DashcamClient quick = new DashcamClient(profile, origin.getRawAuthority(), Math.min(timeout, 4000),
                     connections, cancelled, trace);
-            if (identify) quick.checkVd1LinkCommand("/?custom=1&cmd=8025");
             quick.checkVd1LinkCommand("/?custom=1&cmd=3016");
         } catch (CameraException impossible) {
             trace.record("camera_mode", "result=invalid_origin");
@@ -639,6 +654,9 @@ public final class DashcamClient {
             trace.record("http", "command=" + command + " http_status=" + status
                     + " responseType=" + responseType(connection.getContentType())
                     + " length=" + length + " elapsedMs=" + elapsedMs(start));
+            if (status >= 300 && status < 400) {
+                trace.record("http", "command=" + command + " redirect=" + redirectKind(connection.getHeaderField("Location")));
+            }
             if (status != HttpURLConnection.HTTP_OK) throw new CameraException("http_error", null, command, status);
             if (length > limit) throw new CameraException("invalid_response");
             try (InputStream input = new BoundedInput(connection.getInputStream(), limit, cancelled)) {
@@ -668,8 +686,22 @@ public final class DashcamClient {
         String statusField = status.equals("missing") || status.equals("invalid") ? " declaredStatus=" : " camera_status=";
         trace.record("xml", "command=" + commandName(path) + " xmlRoot=" + result.root
                 + statusField + status + " count=" + result.recordings.size()
-                + " link=" + (result.live != null && !result.live.isBlank()));
+                + " link=" + (result.live != null && !result.live.isBlank())
+                + ("8025".equals(commandName(path)) ? " deviceIdPresent=" + result.deviceIdentifierPresent : ""));
         return result;
+    }
+
+    private String redirectKind(String location) {
+        if (location == null || location.isBlank()) return "missing";
+        try {
+            URI target = new URI(location.trim());
+            if (target.getHost() != null) {
+                return origin.getHost().equalsIgnoreCase(target.getHost()) ? "same_host" : "other_host";
+            }
+            return target.isAbsolute() || target.getRawAuthority() != null ? "invalid" : "relative";
+        } catch (URISyntaxException exception) {
+            return "invalid";
+        }
     }
 
     private static String responseType(String contentType) {
@@ -802,6 +834,7 @@ public final class DashcamClient {
         String settingValue;
         String rootText;
         String root;
+        String echoedCommand;
         int total = -1;
         boolean totalPresent;
         int depth;
@@ -814,6 +847,7 @@ public final class DashcamClient {
         Kind kind;
         Channel channel;
         boolean rootHasChildren;
+        boolean deviceIdentifierPresent;
 
         Catalog(XmlMode mode) { this.mode = mode; }
 
@@ -842,6 +876,7 @@ public final class DashcamClient {
             if (depth == 2) rootHasChildren = true;
             boolean field = switch (mode) {
                 case CONTROL -> depth == 1 || local.equals("Status") || local.equals("MovieLiveViewLink")
+                        || (depth == 2 && (local.equals("Sn") || local.equals("Cmd")))
                         || local.toLowerCase(Locale.ROOT).endsWith("fwversion");
                 case PRO, VD1 -> (depth == 2 && local.equals("Status"))
                         || local.equals("Name") || local.equals("FilePath") || local.equals("FileSize")
@@ -870,6 +905,8 @@ public final class DashcamClient {
                     text = null;
                     if (mode == XmlMode.CONTROL) {
                         if (local.equals("Status")) status = value;
+                        if (local.equals("Cmd") && depth == 2) echoedCommand = value;
+                        if (local.equals("Sn") && depth == 2) deviceIdentifierPresent = !value.isBlank();
                         if (local.equals("MovieLiveViewLink")) live = value;
                         if (local.toLowerCase(Locale.ROOT).endsWith("fwversion")) firmware = value;
                         if (depth == 1 && !rootHasChildren) rootText = value;

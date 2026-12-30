@@ -153,5 +153,10 @@
   "continue_action": "Continue",
   "camera_mode_restore_failed": "The camera did not confirm the return to video mode. Check whether it is recording.",
   "http_status_detail": "Command %1$s received HTTP status %2$d.",
-  "camera_status_detail": "The camera declined command %1$s (status %2$d)."
+  "camera_status_detail": "The camera declined command %1$s (status %2$d).",
+  "diagnostics_export": "Export .txt",
+  "diagnostics_exported": "Diagnostics file saved.",
+  "diagnostics_export_error": "Could not save the diagnostics file.",
+  "vd1_camera_missing": "The camera could not be verified. Join its VD1 Pro 4K Wi-Fi network or use the exact network name in the app.",
+  "photo_file_error": "The camera reported a file error (status -5). Check its SD card."
 }

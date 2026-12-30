@@ -6,10 +6,12 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PersistableBundle;
@@ -27,6 +29,8 @@ import android.widget.Toast;
 
 public final class DiagnosticsActivity extends Activity {
     static final String EXTRA_LANGUAGE = "language";
+    private static final String STATE_EXPORT_SNAPSHOT = "export_snapshot";
+    private static final int CREATE_DIAGNOSTICS_DOCUMENT = 1;
     private static final int TEXT_COLOR = 0xff101c31;
     private static final int MUTED_COLOR = 0xff40536c;
 
@@ -37,13 +41,17 @@ public final class DiagnosticsActivity extends Activity {
     private TextView status;
     private Button copy;
     private Button share;
+    private Button export;
     private Button clear;
     private String snapshot = "";
+    private String exportSnapshot;
+    private boolean exporting;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         strings = new Strings(this, getIntent().getStringExtra(EXTRA_LANGUAGE));
         log = DiagnosticsLog.initialize(this);
+        if (state != null) exportSnapshot = state.getString(STATE_EXPORT_SNAPSHOT);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setOnApplyWindowInsetsListener(this::applyInsets);
@@ -62,8 +70,9 @@ public final class DiagnosticsActivity extends Activity {
 
         copy = button("diagnostics_copy", this::copyText);
         share = button("diagnostics_share", this::shareText);
+        export = button("diagnostics_export", this::chooseExportDocument);
         clear = button("diagnostics_clear", this::confirmClear);
-        root.addView(actionRow(copy, share));
+        root.addView(actionRow(copy, share, export));
         root.addView(actionRow(clear, button("diagnostics_close", this::finish)));
         setContentView(root);
         root.requestApplyInsets();
@@ -72,6 +81,11 @@ public final class DiagnosticsActivity extends Activity {
     @Override protected void onStart() {
         super.onStart();
         refresh();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(STATE_EXPORT_SNAPSHOT, exportSnapshot);
     }
 
     @SuppressWarnings("deprecation")
@@ -130,6 +144,7 @@ public final class DiagnosticsActivity extends Activity {
             status.setText(strings.text(text == null ? "diagnostics_read_error" : "diagnostics_empty"));
             copy.setEnabled(hasText);
             share.setEnabled(hasText);
+            updateExportButton();
             clear.setEnabled(hasText || text == null);
             rows.clear();
             if (hasText) {
@@ -144,6 +159,7 @@ public final class DiagnosticsActivity extends Activity {
         status.setText(strings.text("diagnostics_loading"));
         copy.setEnabled(false);
         share.setEnabled(false);
+        updateExportButton();
         clear.setEnabled(false);
         rows.clear();
     }
@@ -181,6 +197,55 @@ public final class DiagnosticsActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void chooseExportDocument() {
+        if (snapshot.isEmpty() || exportSnapshot != null || exporting) return;
+        exportSnapshot = snapshot;
+        updateExportButton();
+        Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TITLE, "dashcam-diagnostics.txt")
+                .putExtra(Intent.EXTRA_LOCAL_ONLY, true);
+        try {
+            startActivityForResult(create, CREATE_DIAGNOSTICS_DOCUMENT);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            exportSnapshot = null;
+            updateExportButton();
+            toast("diagnostics_export_error");
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != CREATE_DIAGNOSTICS_DOCUMENT) return;
+        String text = exportSnapshot;
+        exportSnapshot = null;
+        if (resultCode != RESULT_OK) {
+            updateExportButton();
+            return;
+        }
+        Uri document = data == null ? null : data.getData();
+        if (document == null || !ContentResolver.SCHEME_CONTENT.equals(document.getScheme()) || text == null) {
+            updateExportButton();
+            toast("diagnostics_export_error");
+            return;
+        }
+        exporting = true;
+        updateExportButton();
+        log.exportTo(document, text, success -> {
+            exporting = false;
+            if (isFinishing() || isDestroyed()) return;
+            updateExportButton();
+            toast(success ? "diagnostics_exported" : "diagnostics_export_error");
+        });
+    }
+
+    private void updateExportButton() {
+        export.setEnabled(!snapshot.isEmpty() && exportSnapshot == null && !exporting);
+    }
+
     private void confirmClear() {
         new AlertDialog.Builder(this)
                 .setTitle(strings.text("diagnostics_clear_prompt"))
@@ -196,10 +261,9 @@ public final class DiagnosticsActivity extends Activity {
                 .show();
     }
 
-    private LinearLayout actionRow(Button first, Button second) {
+    private LinearLayout actionRow(Button... buttons) {
         LinearLayout row = new LinearLayout(this);
-        row.addView(first, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(second, new LinearLayout.LayoutParams(0, -2, 1));
+        for (Button button : buttons) row.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         return row;
     }
 

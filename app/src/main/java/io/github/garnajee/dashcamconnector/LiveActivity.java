@@ -178,7 +178,7 @@ public final class LiveActivity extends Activity {
             heartbeat = cameraWorker.scheduleWithFixedDelay(() -> {
                 if (sdPlayback && sdClient == null) return;
                 try {
-                    cameraClient(selected, new AtomicBoolean()).checkVd1Link(false);
+                    cameraClient(selected, new AtomicBoolean()).sendVd1Heartbeat();
                 } catch (IOException | SecurityException exception) {
                     DiagnosticsLog.record("camera_mode", "command=3016 result=" + DashcamClient.failureCode(exception));
                 }
